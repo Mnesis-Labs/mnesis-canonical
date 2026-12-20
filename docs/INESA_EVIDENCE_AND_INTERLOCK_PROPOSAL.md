@@ -22,7 +22,7 @@ audit (`Parthenon` `research/orca-leici-phase2/`, `HARDWARE-OPERATIONS.md`
   masked final loss of end-stop seating (`8,014` total / `7,430` longest / `0` final
   contiguous steps in the INESA docking counterexample).
 - Hardware stage labels drifted between `H0→H4` and `H0→H6` across documents.
-- **Prerequisite resolved:** `mnesis-canonical#152` (`CONTRACTS.md` C8 section
+- **Prerequisite addressed on this local branch (pending push/merge to `origin/main`):** `mnesis-canonical#152` (`CONTRACTS.md` C8 section
   previously stated `0=闭合，1=张开`). Canonical gripper polarity is uniformly
   `0.0` = fully open, `1.0` = fully closed across `action.gripper`,
   `observation.gripper[.left|.right]`, and C3 `arms[].gripper`
@@ -44,6 +44,7 @@ audit (`Parthenon` `research/orca-leici-phase2/`, `HARDWARE-OPERATIONS.md`
 ```json
 {
   "EvidenceTier": ["source_fact", "vendor_claim", "design_assumption", "measured_sim", "measured_hw", "NOT_RUN"],
+  "EvidenceKind": ["physics_sim", "qpos_replay", "analytical_model", "hw_telemetry", "hw_metrology"],
   "PreviewStatus": ["NOT_RUN", "OK", "FAILED"],
   "ExecStatus": ["NOT_RUN", "SKIPPED_NO_EXECUTOR", "DISPATCHED", "EXECUTED", "FAULTED"],
   "AchievedStatus": ["NOT_RUN", "UNKNOWN", "ACHIEVED", "FAILED_TOLERANCE", "FAILED_STABILITY", "FAILED_CONTACT"],
@@ -104,17 +105,24 @@ controller/config snapshot, `result.json`, `trace.json.gz`, and file hashes.
 |---|---|---|
 | `schema` | `const "mnesis.evidence-manifest/v1"` | Manifest discriminator |
 | `run_id` | `str` | Unique bundle ID |
+| `code_commit` | `^[0-9a-f]{7,40}$` | Primary execution repo commit SHA |
+| `git_commits` | `{parthenon, ambrosia, daedalus, canonical}` | Pinned commit SHAs (`null` when unattached/unknown) |
+| `config_hash` | hex SHA-256 `str` | Non-empty config digest |
 | `run_kind` | `physics_sim \| qpos_replay \| hw_readonly_h0 \| hw_motion_h1_h4` | Execution class |
 | `hardware_gate_stage` | `HardwareGateStage \| null` | Exact `H0`–`H6` gate when `run_kind` starts with `hw_` |
 | `evidence_tier` | `EvidenceTier` | Epistemic classification (`NOT_RUN` stays `NOT_RUN`) |
-| `replay_source_run_id` | `str \| null` | **Required non-null** iff `run_kind == "qpos_replay"` |
-| `negative_controls[]` | `list[object]` | Counterfactual fault runs retained alongside positives: `{case_id, fault_injection, expected_failure_code, actual_failure_code, rejected_as_expected}` |
-| `git_commits` | `{parthenon, ambrosia, daedalus, canonical}` | Pinned commit SHAs |
+| `evidence_kind` | `EvidenceKind` | Artifact class (`physics_sim \| qpos_replay \| analytical_model \| hw_telemetry \| hw_metrology`) |
+| `execution_stage` | `ExecutionStage` | Constrained by anti-promotion guards (see C2–C4, C11) |
+| `replay_source_run_id` | `str \| null` | **Required non-null** iff `evidence_kind == "qpos_replay"` (or `run_kind == "qpos_replay"`) |
+| `negative_controls[]` | `list[object]` | Non-empty counterfactual fault runs retained alongside positives: `{name, expected_fail, actual_passed, exit_code, rejection_reason}` (optional failure-code metadata such as `case_id` / `expected_failure_code` / `actual_failure_code` may be added on ratification) |
 | `runtime_versions` | `dict[str, str]` | e.g., `mujoco`, `python` |
 | `seed` | `int \| str \| null` | Perturbation seed (plus description if used) |
 | `files_sha256` | `dict[relpath, sha256]` | Integrity map for every bundle artifact |
-| `physics_invariants` | `{neq, nmocap, collision_masks_unchanged, floor_dynamic, private_ik_isolated}` | Required for `physics_sim` (`neq == 0`, `nmocap == 0`, `collision_masks_unchanged == true`, `floor_dynamic == false`) |
+| `physics_invariants` | `{neq, nmocap, collision_masks_unchanged, collision_toggled, floor_dynamic, private_ik_isolated}` | Required for `physics_sim` (`neq == 0`, `nmocap == 0`, `collision_masks_unchanged == true`, `collision_toggled == false`, `floor_dynamic == false`) |
 | `outcome_gates` | `{transport_pass, contact_valid, pour_verified, instrument_verified, all_client_operations_complete}` | Independent orthogonal booleans |
+| `pour_tracer_only` | `bool` (optional) | When `true`, `liquid_simulated` MUST be `false` |
+| `liquid_simulated` | `bool` (optional) | Rigid tracer particles ≠ CFD liquid simulation |
+| `splat_metrics` | `object` (optional) | For 3DGS/reconstruction bundles: `{in_front_of_camera_ratio, fov_fallback_silent, gaussians_total}` (`ratio >= 0.5`, `fov_fallback_silent == false`, `gaussians_total > 0`) |
 | `assumptions[]`, `scope_exclusions[]` | `list[str]` | Explicit non-claims (e.g., `liquid_simulated=false`) |
 | `motion_authorized` | `bool` | **MUST be `false`** for `hw_readonly_h0`, `physics_sim`, and `qpos_replay` |
 
@@ -172,7 +180,14 @@ validators and JSON Schemas land:
 | C8 | Non-finite or negative timings banned | `observation_age_s = NaN \| Inf \| -0.1` or `deadman_s <= 0` → REJECT |
 | C9 | Conditional rate division-by-zero guarded | `permitted_count == 0` with `conditional_pass_rate = 1.0` (must be `null`) → REJECT |
 | C10 | Explicit units & gripper polarity (`#152`) | Angle/heading payload missing `units` or mixing `deg` in a `rad` field; inverted gripper polarity (`0` = closed / `1` = open instead of `0.0` = fully open / `1.0` = fully closed) → REJECT |
-| C11 | `physics_sim` fixed-topology invariants & negative controls | `run_kind="physics_sim"` with `contact_valid=true` when `neq > 0`, `nmocap > 0`, `collision_masks_unchanged=false`, `floor_dynamic=true`, or `negative_controls` is empty / has an unrejected fault (`rejected_as_expected=false`) → REJECT |
+| C11 | `physics_sim` fixed-topology invariants & negative controls | `run_kind="physics_sim"` with `contact_valid=true` or `execution_stage="achieved"` when `neq > 0`, `nmocap > 0`, `collision_masks_unchanged=false`, `collision_toggled=true`, `floor_dynamic=true`, or `negative_controls` is empty / has an `expected_fail: true` entry with `actual_passed: true` or missing non-zero `exit_code` / `rejection_reason` → REJECT |
+
+> **Additional guards prototyped in `Parthenon/cockpit/scripts/inesa_iteration_gate.py`:**
+> when `splat_metrics` is present, reject `in_front_of_camera_ratio < 0.5`,
+> `fov_fallback_silent == true`, or `gaussians_total <= 0`; reject
+> `pour_tracer_only == true` with `liquid_simulated == true`; reject any
+> `negative_controls[]` entry with `expected_fail: true` and `actual_passed: true`
+> or missing non-zero `exit_code` / `rejection_reason`.
 
 ---
 
