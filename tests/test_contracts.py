@@ -11,12 +11,14 @@ in sync.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from mnesis_canonical import contracts_check
 
 CONTRACTS = Path(__file__).resolve().parent.parent / "contracts"
 REPO_ROOT = Path(__file__).resolve().parent.parent
+CONTRACTS_MD_TEXT = (REPO_ROOT / "CONTRACTS.md").read_text(encoding="utf-8")
 XR_CONTRACT = (CONTRACTS / "XR_ROBOT_CONTRACT.md").read_text(encoding="utf-8")
 XR_SPEC = (CONTRACTS / "xr_bridge_SPEC.md").read_text(encoding="utf-8")
 SPEC_TEXT = (REPO_ROOT / "SPEC.md").read_text(encoding="utf-8")
@@ -200,4 +202,47 @@ def test_no_duplicate_observation_gripper_rows_in_reference():
     duplicates = {k: v for k, v in seen.items() if v > 1}
     assert not duplicates, (
         f"Duplicate observation.gripper rows in REFERENCE.md field table: {duplicates}"
+    )
+
+
+# ── Gripper direction consistency in CONTRACTS.md (regression: issue #152) ────
+
+_INVERTED_GRIPPER_POLARITY_RE = re.compile(
+    r"(?<![\d.])`?0(?:\.0+)?`?\s*=\s*(?:完全)?闭合"
+    r"|(?<![\d.])`?1(?:\.0+)?`?\s*=\s*(?:完全)?张开"
+    r"|(?<![\d.])`?0(?:\.0+)?`?\s*=\s*(?:fully\s+)?closed\b"
+    r"|(?<![\d.])`?1(?:\.0+)?`?\s*=\s*(?:fully\s+)?open\b",
+    re.IGNORECASE,
+)
+
+
+def test_gripper_direction_consistent_in_contracts_md():
+    """CONTRACTS.md must not reintroduce contradictory inverted gripper polarity.
+
+    The canonical convention is ``0.0 = fully open, 1.0 = fully closed`` across
+    ``action.gripper``, ``observation.gripper[.left|.right]``, and C3
+    ``arms[].gripper``. Only the historical footnote explaining why PR#39 was
+    corrected may mention the superseded polarity.
+    """
+    offending: list[str] = []
+    for lineno, line in enumerate(CONTRACTS_MD_TEXT.splitlines(), start=1):
+        if _INVERTED_GRIPPER_POLARITY_RE.search(line):
+            # Allow only the 2026-07-22 historical explanation of PR#39's mistake.
+            if "原 PR#39 曾误把观测侧定义为" in line:
+                continue
+            offending.append(f"CONTRACTS.md:{lineno}: {line.strip()}")
+
+    assert not offending, (
+        "CONTRACTS.md contains contradictory inverted gripper polarity:\n"
+        + "\n".join(offending)
+    )
+    assert "0.0`=完全张开，`1.0`=完全闭合" in CONTRACTS_MD_TEXT, (
+        "CONTRACTS.md must state the canonical gripper polarity"
+    )
+    c8_lines = [
+        ln for ln in CONTRACTS_MD_TEXT.splitlines() if "**C8 夹爪通道**" in ln
+    ]
+    assert len(c8_lines) == 1
+    assert "`0.0`=完全张开，`1.0`=完全闭合" in c8_lines[0], (
+        "CONTRACTS.md C8 section must match canonical gripper polarity (#152)"
     )
