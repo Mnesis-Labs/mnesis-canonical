@@ -191,15 +191,125 @@ validators and JSON Schemas land:
 
 ---
 
+## Dec 22–30 Alignment: `INESA-RobotIntelligence`, `Ambrosia v2/v3` & `Mnesis Studio`
+
+> **Status: PROPOSAL EXTENSION — NOT YET RATIFIED, `0.6.1` / `contracts.lock` / `#163` freeze unchanged on this branch.**
+
+Following the Sept 2026 `orca-leici-phase2` audit above, Dec 22–30 integration across
+`INESA-RobotIntelligence`, `mnesis-ambrosia` (`v2` PR `#529` & `v3` `feat/ambrosia-hw-isolated-r1a7d-v3`),
+`Mnesis-Eidolon`, and `Mnesis Studio` introduced two concrete contract pressures that
+should be resolved in `v0.7` (tracked as follow-up FleetNexus cards `[IN3-CA01]` and
+`[IN3-CA02]`):
+
+### A. C13 (`objects_jsonl.py` + `OPose / Task Flow C13`) Unfreeze Proposal (`[IN3-CA01]`)
+
+On `2026-09-30` (`mnesis-canonical#169`, issue `#163`, `slim-1`), `objects_jsonl` (C13)
+was removed from top-level package exports (`mnesis_canonical/__init__.py`) and excluded
+from the slim CI gate (`--ignore=tests/test_objects_jsonl.py` in `.github/workflows/ci.yml`),
+because no active runtime consumer imported it from the top level at that time. The
+submodule path `mnesis_canonical.objects_jsonl.*` and `objects_jsonl.schema.json` (`v1`)
+remained intact without deleting files.
+
+That `slim-1` assumption is now superseded by three active Dec 22–30 producer/consumer paths:
+
+1. **`INESA-RobotIntelligence/tools/mnesis_studio/motion_and_pose.py` (`OPose → C13`)**:
+   Keyframe/pose teaching exports `OPose` trajectories directly into C13 object-track
+   records alongside frame JSONL, turning `objects_jsonl` into a live Studio authoring
+   contract rather than a dormant Video2Robo side channel.
+2. **Eidolon `/neck-hang` (`pose_dof == 3, quat_wxyz == null`)**:
+   Single-view / neck-hung headset captures structurally observe 3-DoF position only
+   (no reliable object orientation). C13's strict bidirectional `pose_dof: 3 ⟺ quat_wxyz: null`
+   rule is the exact machine-checkable honesty guard preventing placeholder quaternions
+   (e.g., `[1, 0, 0, 0]` or `[0, 0, 0, 0]`) from masquerading as 6-DoF poses.
+3. **`Ambrosia v3` `⑤ 模型训练` (`/r1a7d/training`)**:
+   The Studio training flywheel consumes `OPose` / `Task Flow` C13 streams into
+   LeRobot ACT / RL training jobs (`Store → LeRobot ACT/RL → Colab/Daedalus`).
+
+**Proposed unfreeze scope (separate PR, not executed here):**
+- Restore `objects_jsonl` validators/helpers (`load_objects_jsonl_schema`, `validate_header`,
+  `validate_object_record`, `validate_objects_jsonl_stream`, `validate_line_jsonschema`)
+  to `mnesis_canonical/__init__.py` top-level exports (keeping `#163` freeze intact for the
+  other five groups: `sdk`, `isaac`, `migrate`, `skeleton_registry`, `extensions/`).
+- Re-enable `tests/test_objects_jsonl.py` in `.github/workflows/ci.yml` and update
+  `tests/test_public_api_slim.py`, `CONTRACTS.md` (C13 status header), and `ROADMAP.md`.
+- Add explicit conformance fixtures for `OPose → C13` and `/neck-hang` (`pose_dof: 3,
+  quat_wxyz: null` PASS; `pose_dof: 3` with non-null `quat_wxyz`, or `pose_dof: 6` with
+  null/non-unit `quat_wxyz`, MUST REJECT; `class_id` open-vocab and `quat_wxyz` scalar-first
+  `[w,x,y,z]` vs C12 `pose.q` scalar-last `[x,y,z,w]` explicitly preserved).
+
+### B. `r1_rsi_case_bundle_v1` Alignment with `EvidenceBundleManifest` (`[IN3-CA02]`)
+
+`mnesis-ambrosia` PR `#529` (`feat/ambrosia-v2-inesa-eidolon-rsi-20261222`) defines
+`app/config/r1_rsi_feedback_bundle_schema_v1.json` (`schema: "r1_rsi_case_bundle_v1"`)
+with **11 required top-level fields** (`additionalProperties: false`):
+
+| # | Top-Level Field | Type / Constraint | Mapping to `EvidenceBundleManifest` (`CONTRACT-CHANGE-920`) |
+|---|---|---|---|
+| 1 | `schema` | `const "r1_rsi_case_bundle_v1"` | Optional extension envelope referenced alongside `mnesis.evidence-manifest/v1` |
+| 2 | `case_id` | `str` (`4..128`, `^[A-Za-z0-9._-]+$`) | Correlates RSI case artifact directory `<db_dir>/rsi_cases/<case_id>/` |
+| 3 | `run_id` | `str` (`1..128`, `^[A-Za-z0-9._-]+$`) | Joins 1:1 to `EvidenceBundleManifest.run_id` and `r1_run_log_record_v1.run_id` |
+| 4 | `created_cst` | `YYYY-MM-DD HH:MM:SS` (UTC+8, CST) | Bridge note: `v0.7` canonical envelope SHOULD emit RFC 3339 UTC + `timestamp_source` alongside `created_cst` for unambiguous cross-TZ ordering |
+| 5 | `run_snapshot` | `object \| null` | Carries `git_sha`, `timing`, `metrics`, `reliability`, `timestamp_source` (feeds `code_commit` and `evidence_tier`) |
+| 6 | `human_feedback` | `object` | 5D RLHF operator scoring & symptom tags (with hard-veto clamping below) |
+| 7 | `media_attachments` | `list[object]` | `{filename, mime_type, size_bytes, sha256, uri}` — mirrors `files_sha256` integrity pinning |
+| 8 | `repair_routing` | `object` | `tier` (`L1/L2/L3`), `rationale`, `target_files`, `requires_human_approval`, `suggested_fm_id` (`FM1..FM8 → FM9+`) |
+| 9 | `sim_counterfactual_seed` | `object` | Replay/Gauntlet seed (`crn_episodes: 200`, `gate: {safe_pass_min: 1.0, vetoes_max: 0}`) mapping to `seed` & `negative_controls[]` |
+| 10 | `agent_repair_prompt` | `str` | Reproducible prompt bound to `case_id`/`run_id` failure context |
+| 11 | `status` | `str` (e.g., `pending_triage`) | Lifecycle state; must never promote `execution_stage` to `achieved` |
+
+Additional Dec 22–30 safety, receipt, and clock invariants proposed as optional `v0.7`
+extensions inside `EvidenceBundleManifest` / `r1_rsi_case_bundle_v1` reconciliation:
+
+1. **5D RLHF `-1.0` Hard-Veto Clamping (`HARD_SAFETY_TAGS`)**:
+   If `human_feedback` carries any of `beaker_toppled`, `drop_before_touchdown`, or
+   `lift_114_sync`, the effective safety/reward score MUST clamp to `-1.0` (never averaged
+   up by high task/timeliness scores), and `outcome_gates.all_client_operations_complete`
+   MUST remain `false`.
+2. **G4 `gauntlet_receipt`**:
+   HMAC-signed receipt bound over the 200-episode MuJoCo 3.5 paired CRN Gauntlet result
+   requiring `crn_episodes == 200`, `safe_pass == 1.0`, and `vetoes == 0` (plus matching
+   `code_commit` / `config_hash` / `seed`). Missing signature, wrong HMAC, `safe_pass < 1.0`,
+   or `vetoes > 0` MUST REJECT policy promotion.
+3. **G5 `blackbox_sealed`**:
+   Sealing metadata for the Jetson Orin 20 s ring buffer (`pre_s == 15.0`, `post_s == 5.0`,
+   `overwrite == false`, artifact `sha256`). Missing pre/post window coverage or
+   `overwrite == true` MUST REJECT hardware fault/acceptance evidence sealing.
+4. **G7 `<30s` Rollback Handshake**:
+   Optional rollback receipt asserting verified revert/safe-park handshake latency
+   `0 < rollback_duration_s < 30.0` (finite float, positive, strict `<30s` SLA). Timeout,
+   non-finite, or unacknowledged rollback leaves `latched_stop == true` and MUST REJECT
+   canary promotion.
+5. **`orin_clock_offset_s` Guard**:
+   The Dec 22 42-run R1-A7-D baseline exposed an Orin RTC reset (no NTP, falling back to
+   2024) producing a `79,277,557.4s` clock offset relative to gateway/ingest time. `run_ledger.py`
+   clamps drifted timestamps (`RTC_DRIFT_CUTOFF_UNIX_S` = `2025-01-01T00:00:00Z`,
+   `MAX_FUTURE_SKEW_S = 60.0`). In `v0.7`, any record claiming live clock sync (`source != "none"`)
+   or `hw_metrology` freshness while carrying an uncorrected offset exceeding the drift
+   envelope (or silently overwriting raw timestamps without recording `timestamp_source` /
+   `orin_clock_offset_s`) MUST REJECT — extending C6/C8 honesty rules ("missing/drifted ≠ zero").
+
+> **Additional candidate negative controls (for `[IN3-CA02]`):**
+> reject extra/missing keys beyond the 11 top-level `r1_rsi_case_bundle_v1` fields; reject
+> `beaker_toppled` / `drop_before_touchdown` / `lift_114_sync` with clamped reward `> -1.0`;
+> reject `gauntlet_receipt` with missing/invalid HMAC, `safe_pass < 1.0`, or `vetoes > 0`;
+> reject `blackbox_sealed` with `overwrite == true` or `pre_s`/`post_s` short of `15s/5s`;
+> reject G7 rollback with `rollback_duration_s >= 30.0` or unacknowledged handshake;
+> reject uncorrected `orin_clock_offset_s` (e.g., `79277557.4`) disguised as `source: "ntp"` / zero skew.
+
+---
+
 ## Ratification Path (Not Executed Here)
 
 1. Cross-repo review and sign-off on `Parthenon` `CONTRACT-CHANGE-920` (reconciling
-   `ExecutionStage`, `run_kind` vs `HardwareGateStage`, and `H0→H4` / `H0→H6` labels).
+   `ExecutionStage`, `run_kind` vs `HardwareGateStage`, and `H0→H4` / `H0→H6` labels),
+   plus follow-up cards `[IN3-CA01]` (C13 unfreeze) and `[IN3-CA02]` (`r1_rsi_case_bundle_v1`
+   optional `v0.7` extension).
 2. Add schemas under `mnesis_canonical/contracts/`, reference validators in dedicated
-   submodules (keeping `#163` slim-1 top-level API untouched unless explicitly approved),
-   and golden positive + all 11 negative fixtures (C1–C11).
+   submodules (only unfreezing C13 top-level exports via `[IN3-CA01]`, leaving the other
+   5 `#163` frozen groups untouched unless explicitly approved), and golden positive + all
+   11 negative fixtures (C1–C11) plus the `[IN3-CA01]`/`[IN3-CA02]` negative controls.
 3. Regenerate `contracts/contracts.lock` via `python -m mnesis_canonical.contracts_check --generate`.
 4. Bump `mnesis_canonical/__init__.py`, `pyproject.toml`, and `CHANGELOG.md` together
    to `0.7.0` and verify `scripts/version_check.py` and `scripts/release_check.py`.
-5. Sync consumer repos (`Parthenon`, `Mnesis-Daedalus`, `mnesis-ambrosia`) by pinning
-   the new 40-char commit SHA per [`CONTRACTS.md`](../CONTRACTS.md).
+5. Sync consumer repos (`Parthenon`, `Mnesis-Daedalus`, `mnesis-ambrosia`, `Mnesis-Eidolon`)
+   by pinning the new 40-char commit SHA per [`CONTRACTS.md`](../CONTRACTS.md).
