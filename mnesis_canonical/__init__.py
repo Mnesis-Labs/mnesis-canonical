@@ -23,8 +23,11 @@ from .contracts import (
     load_contract_schema,
     sign_mnesis_webhook_payload,
     validate_edge_tunnel_envelope,
+    validate_edge_tunnel_envelope_jsonschema,
     validate_partner_task_webhook,
+    validate_partner_task_webhook_jsonschema,
     validate_skill_plan,
+    validate_skill_plan_jsonschema,
     verify_mnesis_signature_header,
 )
 from .embodiment_registry import (
@@ -261,8 +264,11 @@ __all__ = [
     "load_c15_schema",
     "load_c16_schema",
     "validate_edge_tunnel_envelope",
+    "validate_edge_tunnel_envelope_jsonschema",
     "validate_skill_plan",
+    "validate_skill_plan_jsonschema",
     "validate_partner_task_webhook",
+    "validate_partner_task_webhook_jsonschema",
     "compute_canonical_payload_sha256",
     "sign_mnesis_webhook_payload",
     "verify_mnesis_signature_header",

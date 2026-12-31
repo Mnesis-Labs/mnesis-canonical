@@ -177,7 +177,9 @@
           },
           "then": {
             "properties": {
-              "task_state": { "enum": ["completed", "SUCCEEDED"] }
+              "task_state": { "enum": ["completed", "SUCCEEDED"] },
+              "recovery_required": { "const": false },
+              "error_code": { "type": "null" }
             }
           }
         },
@@ -189,7 +191,10 @@
           "then": {
             "required": ["recovery_required"],
             "properties": {
-              "recovery_required": { "const": true }
+              "recovery_required": { "const": true },
+              "task_state": {
+                "not": { "enum": ["completed", "SUCCEEDED"] }
+              }
             }
           }
         }

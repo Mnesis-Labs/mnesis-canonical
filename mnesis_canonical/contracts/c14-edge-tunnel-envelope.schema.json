@@ -351,9 +351,9 @@
           "enum": ["GET", "POST", "PUT", "DELETE"]
         },
         "path": {
-          "description": "Relative target path starting with `/`; must not contain `://`, `..` traversal segments, or whitespace.",
+          "description": "Relative target path starting with `/`; must not start with `//`, contain `://`, backslashes `\\`, `..` or percent-encoded dot-segment traversals, or whitespace.",
           "type": "string",
-          "pattern": "^/(?!.*://)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\s\\x00-\\x1f\\x7f]*$"
+          "pattern": "^/(?!/)(?!.*://)(?!.*(?:^|/|%2[fF]|%5[cC])(?:\\.|%2[eE]){2}(?:/|%2[fF]|%5[cC]|$))[^\\s\\\\\\x00-\\x1f\\x7f]*$"
         },
         "query": {
           "description": "Optional query parameters map or pre-encoded query string.",

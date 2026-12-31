@@ -178,6 +178,17 @@
   "allOf": [
     {
       "if": {
+        "properties": { "mode": { "const": "dry_run" } },
+        "required": ["mode"]
+      },
+      "then": {
+        "properties": {
+          "authorizes_motion": { "const": false }
+        }
+      }
+    },
+    {
+      "if": {
         "properties": { "mode": { "const": "hardware" } },
         "required": ["mode"]
       },
@@ -291,6 +302,41 @@
       "description": "One skill invocation or DAG execution node within a C15 skill plan.",
       "additionalProperties": false,
       "required": ["step_id", "skill_id", "safety_class", "params"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "node_type": { "const": "loop" } },
+            "required": ["node_type"]
+          },
+          "then": {
+            "anyOf": [
+              { "required": ["max_iterations"] },
+              {
+                "properties": {
+                  "params": {
+                    "type": "object",
+                    "required": ["max_iterations"]
+                  }
+                },
+                "required": ["params"]
+              }
+            ],
+            "properties": {
+              "params": {
+                "type": "object",
+                "properties": {
+                  "max_iterations": {
+                    "description": "Bounded loop iteration ceiling in params (must be integer 1..20).",
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "step_id": {
           "description": "Unique step identifier within this plan.",

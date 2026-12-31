@@ -283,8 +283,11 @@ def test_top_level_exports():
         "load_c15_schema",
         "load_c16_schema",
         "validate_edge_tunnel_envelope",
+        "validate_edge_tunnel_envelope_jsonschema",
         "validate_skill_plan",
+        "validate_skill_plan_jsonschema",
         "validate_partner_task_webhook",
+        "validate_partner_task_webhook_jsonschema",
         "compute_canonical_payload_sha256",
         "sign_mnesis_webhook_payload",
         "verify_mnesis_signature_header",
@@ -505,6 +508,18 @@ def test_c14_bool_disguised_as_int_rejected(field: str):
         "http://127.0.0.1:8080",
         "127.0.0.1:99999",
         "0.0.0.0:8080",
+        "[::ffff:169.254.169.254]:80",
+        "[::ffff:0.0.0.0]:80",
+        "[::ffff:8.8.8.8]:80",
+        "2852039166:80",
+        "0xa9fea9fe:80",
+        "134744072:80",
+        "2130706433:80",
+        "0x7f000001:80",
+        "0:80",
+        "017700000001:80",
+        "metadata:80",
+        ".lan:80",
     ],
 )
 def test_c14_manifest_sync_zero_ssrf_rejects_non_local_authority(bad_authority: str):
@@ -531,12 +546,16 @@ def test_c14_manifest_sync_zero_ssrf_rejects_non_local_authority(bad_authority: 
     "good_authority",
     [
         "127.0.0.1:18150",
+        "172.10.20.54:8775",
         "172.10.30.114:50",
         "192.168.1.50:8775",
         "10.0.0.15:18142",
         "[::1]:8000",
+        "[::ffff:127.0.0.1]:8000",
+        "[fd00::1]:8000",
         "localhost:8000",
         "orin.local:8775",
+        "a.lan:80",
     ],
 )
 def test_c14_manifest_sync_accepts_site_local_authorities(good_authority: str):
@@ -559,7 +578,23 @@ def test_c14_manifest_sync_accepts_site_local_authorities(good_authority: str):
 
 
 @pytest.mark.parametrize(
-    "bad_path", ["http://10.0.0.5/admin", "/r1/../etc/passwd", "no_slash", "/a b"]
+    "bad_path",
+    [
+        "http://10.0.0.5/admin",
+        "/r1/../etc/passwd",
+        "no_slash",
+        "/a b",
+        "//evil.com/steal",
+        "/\\evil.com",
+        "/r1/..\\etc\\passwd",
+        "/r1/%2e%2e/etc/passwd",
+        "/r1/%2e%2e%2fsecret",
+        "/r1/..%2fsecret",
+        "/r1/%2e./secret",
+        "/r1/.%2e/secret",
+        "/r1/%2E%2E/secret",
+        "/r1/%252e%252e/secret",
+    ],
 )
 def test_c14_rpc_req_rejects_ssrf_or_traversal_path(bad_path: str):
     env = _make_c14_envelope(
@@ -573,6 +608,27 @@ def test_c14_rpc_req_rejects_ssrf_or_traversal_path(bad_path: str):
     )
     errors = validate_edge_tunnel_envelope(env)
     assert any("payload.path" in e for e in errors), errors
+
+
+def test_c14_telemetry_batch_rejects_inverted_wal_sequence():
+    env = _make_c14_envelope(
+        "telemetry_batch",
+        {
+            "batch_id": "batch-bad-wal",
+            "offline_buffered": True,
+            "wal_first_seq": 105,
+            "wal_last_seq": 100,
+            "records": [
+                {
+                    "record_kind": "heartbeat",
+                    "recorded_at_ns": 1735632000000000000,
+                    "data": {"ok": True},
+                }
+            ],
+        },
+    )
+    errors = validate_edge_tunnel_envelope(env)
+    assert any("wal_last_seq" in e for e in errors), errors
 
 
 def test_c14_estop_and_canary_rollback_invariants():
@@ -682,6 +738,122 @@ def test_c15_controlled_station_requires_preceding_interlock(station: str):
     ]
     errors = validate_skill_plan(plan)
     assert any("equipment_interlock" in e for e in errors), errors
+
+
+def test_c15_interlock_is_per_station_and_respects_plan_target_station():
+    # Interlocking lc_msms must NOT unlock c2
+    cross_station = _make_valid_c15_plan(mode="sim")
+    cross_station["steps"] = [
+        {
+            "step_id": "step-1",
+            "skill_id": "equipment_interlock",
+            "node_type": "equipment_interlock",
+            "safety_class": "rt_guarded",
+            "target_station": "lc_msms",
+            "params": {},
+        },
+        {
+            "step_id": "step-2",
+            "skill_id": "pick-and-place",
+            "node_type": "manip_grasp",
+            "safety_class": "sim_gated",
+            "target_station": "c2",
+            "params": {},
+        },
+    ]
+    errors = validate_skill_plan(cross_station)
+    assert any("equipment_interlock" in e for e in errors), errors
+
+    # Plan-level target_station="c2" with step omitting target_station requires c2 interlock
+    plan_level = _make_valid_c15_plan(mode="sim")
+    plan_level["target_station"] = "c2"
+    plan_level["steps"] = [
+        {
+            "step_id": "step-grasp",
+            "skill_id": "pick-and-place",
+            "node_type": "manip_grasp",
+            "safety_class": "sim_gated",
+            "params": {},
+        }
+    ]
+    plan_errors = validate_skill_plan(plan_level)
+    assert any("equipment_interlock" in e for e in plan_errors), plan_errors
+
+    # Preceding c2 interlock unlocks step inheriting plan-level target_station="c2"
+    plan_level["steps"].insert(
+        0,
+        {
+            "step_id": "step-interlock",
+            "skill_id": "equipment_interlock",
+            "node_type": "equipment_interlock",
+            "safety_class": "rt_guarded",
+            "target_station": "c2",
+            "params": {},
+        },
+    )
+    assert validate_skill_plan(plan_level) == []
+
+
+def test_c15_dry_run_forbids_authorizes_motion():
+    plan = _make_valid_c15_plan(mode="dry_run")
+    plan["authorizes_motion"] = True
+    errors = validate_skill_plan(plan)
+    assert any("authorizes_motion" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "bad_loop_step",
+    [
+        {
+            "step_id": "loop-omitted",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "params": {},
+        },
+        {
+            "step_id": "loop-bool-params",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "params": {"max_iterations": True},
+        },
+        {
+            "step_id": "loop-float-over",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "params": {"max_iterations": 25.0},
+        },
+        {
+            "step_id": "loop-float-in-range",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "params": {"max_iterations": 5.0},
+        },
+        {
+            "step_id": "loop-zero",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "params": {"max_iterations": 0},
+        },
+        {
+            "step_id": "loop-bool-step",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "max_iterations": True,
+            "params": {},
+        },
+    ],
+)
+def test_c15_loop_step_requires_bounded_non_bool_int_max_iterations(bad_loop_step: dict):
+    plan = _make_valid_c15_plan(mode="sim")
+    plan["steps"].append(bad_loop_step)
+    errors = validate_skill_plan(plan)
+    assert any("max_iterations" in e for e in errors), errors
 
 
 def test_c15_crn_gate_loop_and_safety_bounds_violations():
@@ -862,6 +1034,47 @@ def test_c16_bad_idempotency_key_and_webhook_invariants():
     }
     assert any("rod_ready" in e for e in validate_partner_task_webhook(bad_recovery))
 
+    bad_completed_recovery = {
+        "event": "task_completed",
+        "run_id": "run-2",
+        "task": "r1_a2_c2_1",
+        "task_state": "completed",
+        "recovery_required": True,
+    }
+    assert any(
+        "recovery_required" in e for e in validate_partner_task_webhook(bad_completed_recovery)
+    )
+
+    bad_completed_error = {
+        "event": "task_completed",
+        "run_id": "run-3",
+        "task": "r1_a2_c2_1",
+        "task_state": "completed",
+        "error_code": "R1_EXECUTION_FAILED",
+    }
+    assert any("error_code" in e for e in validate_partner_task_webhook(bad_completed_error))
+
+    bad_recovery_completed_state = {
+        "event": "recovery_required",
+        "run_id": "run-4",
+        "task": "r1_a2_c2_1",
+        "task_state": "completed",
+        "recovery_required": True,
+    }
+    assert any(
+        "task_state" in e for e in validate_partner_task_webhook(bad_recovery_completed_state)
+    )
+
+    good_succeeded = {
+        "event": "task_completed",
+        "run_id": "run-5",
+        "task": "r1_a2_c2_1",
+        "task_state": "SUCCEEDED",
+        "recovery_required": False,
+        "error_code": None,
+    }
+    assert validate_partner_task_webhook(good_succeeded) == []
+
 
 def test_c16_x_mnesis_signature_sign_and_verify():
     secret = "whsec_test_secret_123"
@@ -887,12 +1100,166 @@ def test_c16_x_mnesis_signature_sign_and_verify():
     )
     assert not verify_mnesis_signature_header(body, "invalid-header", secret)
 
-    # Also supports raw sha256=<hex> format
+    # Also supports raw sha256=<hex> format when tolerance_s is None
     raw_digest = mc_contracts.hmac.new(
         secret.encode("utf-8"), body, hashlib.sha256
     ).hexdigest()
     assert verify_mnesis_signature_header(body, f"sha256={raw_digest}", secret)
     assert not verify_mnesis_signature_header(body, "sha256=not_hex", secret)
+    # Untimestamped sha256= MUST NOT bypass replay enforcement when tolerance_s is set
+    assert not verify_mnesis_signature_header(
+        body, f"sha256={raw_digest}", secret, tolerance_s=300, now=1735632000
+    )
+
+    # Empty secret must fail closed
+    with pytest.raises(ValueError, match="secret"):
+        sign_mnesis_webhook_payload(body, "")
+    with pytest.raises(ValueError, match="secret"):
+        sign_mnesis_webhook_payload(body, b"")
+    assert not verify_mnesis_signature_header(body, sig_header, "")
+    assert not verify_mnesis_signature_header(body, f"sha256={raw_digest}", "")
+    empty_hmac = mc_contracts.hmac.new(b"", b"100." + body, hashlib.sha256).hexdigest()
+    assert not verify_mnesis_signature_header(body, f"t=100,v1={empty_hmac}", "")
+
+    # Malformed timestamps (--123, Unicode superscript ², oversized int) must return False cleanly
+    assert not verify_mnesis_signature_header(body, f"t=--123,v1={'a' * 64}", secret)
+    assert not verify_mnesis_signature_header(body, f"t=²,v1={'a' * 64}", secret)
+    assert not verify_mnesis_signature_header(body, f"t={'9' * 5000},v1={'a' * 64}", secret)
+
+
+def test_pure_stdlib_validate_works_without_jsonschema():
+    """All three validate_* functions must work via pure stdlib when jsonschema is absent."""
+    c14_ok = _make_c14_envelope(
+        "manifest_sync",
+        {
+            "manifest_version": 1,
+            "manifest_sha256": SAMPLE_SHA256,
+            "devices": [
+                {
+                    "device_id": "orin_wifi",
+                    "kind": "robot",
+                    "protocol": "http",
+                    "local_authority": "172.10.20.54:8775",
+                }
+            ],
+        },
+    )
+    c14_bad_struct = _make_c14_envelope("hello", {"agent_id": "a", "unexpected_extra": 1})
+    c15_ok = _make_valid_c15_plan(mode="hardware")
+    c15_bad_dry = _make_valid_c15_plan(mode="dry_run")
+    c15_bad_dry["authorizes_motion"] = True
+    c16_ok = _make_valid_rsi_bundle()
+    c16_bad_completed = {
+        "event": "task_completed",
+        "run_id": "run-1",
+        "task": "r1_a2_c2_1",
+        "task_state": "completed",
+        "recovery_required": True,
+    }
+
+    payload_json = json.dumps(
+        {
+            "c14_ok": c14_ok,
+            "c14_bad_struct": c14_bad_struct,
+            "c15_ok": c15_ok,
+            "c15_bad_dry": c15_bad_dry,
+            "c16_ok": c16_ok,
+            "c16_bad_completed": c16_bad_completed,
+        }
+    )
+    script = (
+        "import json, sys\n"
+        "sys.modules['jsonschema'] = None\n"
+        "import mnesis_canonical as mc\n"
+        "data = json.loads(sys.stdin.read())\n"
+        "assert 'jsonschema' not in sys.modules or sys.modules['jsonschema'] is None\n"
+        "assert mc.validate_edge_tunnel_envelope(data['c14_ok']) == []\n"
+        "assert mc.validate_edge_tunnel_envelope(data['c14_bad_struct'])\n"
+        "assert mc.validate_skill_plan(data['c15_ok'], verify_canonical_hash=True) == []\n"
+        "assert mc.validate_skill_plan(data['c15_bad_dry'])\n"
+        "assert mc.validate_partner_task_webhook(data['c16_ok']) == []\n"
+        "assert mc.validate_partner_task_webhook(data['c16_bad_completed'])\n"
+        "for fn, arg in (\n"
+        "    (mc.validate_edge_tunnel_envelope_jsonschema, data['c14_ok']),\n"
+        "    (mc.validate_skill_plan_jsonschema, data['c15_ok']),\n"
+        "    (mc.validate_partner_task_webhook_jsonschema, data['c16_ok']),\n"
+        "):\n"
+        "    try:\n"
+        "        fn(arg)\n"
+        "    except RuntimeError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        raise AssertionError(f'{fn.__name__} did not raise RuntimeError')\n"
+        "print('STDLIB_OK')\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        input=payload_json,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "STDLIB_OK"
+
+
+def test_jsonschema_and_pure_stdlib_agree_on_hardened_schema_rules(monkeypatch):
+    """Ensure Draft202012Validator and pure-stdlib fallback agree on schema rejections."""
+    c14_path_bad = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "r1",
+            "device_id": "r1d_orin",
+            "method": "GET",
+            "path": "/r1/%2e%2e/secret",
+        },
+    )
+    c15_dry_bad = _make_valid_c15_plan(mode="dry_run")
+    c15_dry_bad["authorizes_motion"] = True
+    c15_loop_omitted = _make_valid_c15_plan(mode="sim")
+    c15_loop_omitted["steps"].append(
+        {
+            "step_id": "loop-1",
+            "skill_id": "visual-servoing",
+            "node_type": "loop",
+            "safety_class": "sim_gated",
+            "params": {},
+        }
+    )
+    c16_completed_bad = {
+        "event": "task_completed",
+        "run_id": "run-1",
+        "task": "r1_a2_c2_1",
+        "task_state": "completed",
+        "error_code": "R1_EXECUTION_FAILED",
+    }
+    c16_recovery_bad = {
+        "event": "recovery_required",
+        "run_id": "run-2",
+        "task": "r1_a2_c2_1",
+        "task_state": "SUCCEEDED",
+        "recovery_required": True,
+    }
+
+    cases = [
+        (C14_SCHEMA_FILENAME, c14_path_bad),
+        (C15_SCHEMA_FILENAME, c15_dry_bad),
+        (C15_SCHEMA_FILENAME, c15_loop_omitted),
+        (C16_SCHEMA_FILENAME, c16_completed_bad),
+        (C16_SCHEMA_FILENAME, c16_recovery_bad),
+    ]
+    for schema_fn, payload in cases:
+        schema = mc_contracts._load_schema_cached(schema_fn)
+        js_errs = mc_contracts._jsonschema_errors(payload, schema_fn, "test")
+        stdlib_errs = mc_contracts._pure_stdlib_schema_errors(payload, schema)
+        assert js_errs, f"jsonschema unexpectedly accepted {schema_fn}: {payload}"
+        assert stdlib_errs, f"pure-stdlib unexpectedly accepted {schema_fn}: {payload}"
+
+    # Verify monkeypatching jsonschema out routes validate_* cleanly to pure-stdlib
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    assert validate_edge_tunnel_envelope(c14_path_bad)
+    assert validate_skill_plan(c15_dry_bad)
+    assert validate_partner_task_webhook(c16_completed_bad)
 
 
 @pytest.mark.slow

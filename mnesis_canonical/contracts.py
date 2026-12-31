@@ -20,9 +20,13 @@ and ``INESA-RobotIntelligence``:
   and INESA R1 v2.0 events), and verbatim backward compatibility with
   ``r1_rsi_case_bundle_v1``.
 
-Pure Python standard library at import time (``dependencies = []``); JSON Schema
-structural validation uses the optional ``jsonschema`` dependency lazily, matching
-:mod:`mnesis_canonical.recording_manifest`.
+Pure Python standard library at import time (``dependencies = []``). Both
+:func:`validate_edge_tunnel_envelope`, :func:`validate_skill_plan`, and
+:func:`validate_partner_task_webhook` validate structure and semantics in pure
+stdlib even when the optional ``jsonschema`` dependency is not installed (using
+``jsonschema.Draft202012Validator`` when available and a built-in Draft 2020-12
+structural validator otherwise). Explicit ``validate_*_jsonschema`` helpers are
+also provided when ``jsonschema`` is specifically requested.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 C14_SCHEMA_FILENAME = "c14-edge-tunnel-envelope.schema.json"
 C15_SCHEMA_FILENAME = "c15-skill-plan-v1.schema.json"
@@ -122,13 +126,18 @@ _RFC3339_RE = re.compile(
 )
 _CST_TIMESTAMP_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\Z")
 _SINGLE_LABEL_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+_NUMERIC_SINGLE_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)\Z")
+_ASCII_INT_RE = re.compile(r"^-?[0-9]+\Z")
+_METADATA_HOSTS = frozenset({"metadata", "metadata.google.internal"})
 _LOCAL_SUFFIXES = (".local", ".lan")
 _SITE_LOCAL_V4_NETS = (
     ipaddress.IPv4Network("10.0.0.0/8"),
     ipaddress.IPv4Network("172.16.0.0/12"),
     ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("172.10.20.0/24"),  # Jetson Orin Wi-Fi / MNESIS_EDGE_FALLBACK_ORIN (.54)
     ipaddress.IPv4Network("172.10.30.0/24"),  # INESA R1-A7-D physical lab VLAN (.14/.15/.111-.114)
 )
+_ULA_V6_NET = ipaddress.IPv6Network("fc00::/7")
 
 
 def _read_packaged_schema_text(filename: str) -> str:
@@ -237,7 +246,203 @@ def _is_finite_number(value: object) -> bool:
     )
 
 
-def _schema_errors(obj: Any, schema_filename: str, caller_name: str) -> list[str]:
+def _json_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b, strict=True))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return bool(a == b)
+
+
+def _matches_json_type(value: Any, expected: str) -> bool:
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "boolean":
+        return isinstance(value, bool)
+    if expected == "null":
+        return value is None
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return True
+
+
+def _resolve_json_pointer(ref: str, root: dict[str, Any]) -> dict[str, Any] | bool:
+    if not ref.startswith("#/"):
+        raise ValueError(f"Unsupported $ref in pure-stdlib validator: {ref!r}")
+    node: Any = root
+    for raw_part in ref[2:].split("/"):
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        node = node[part]
+    return node
+
+
+def _collect_schema_errors(
+    value: Any, schema: dict[str, Any] | bool, root: dict[str, Any], path: list[str | int]
+) -> list[str]:
+    sub_errors: list[str] = []
+    _validate_schema_node(value, schema, root, path, sub_errors)
+    return sub_errors
+
+
+def _validate_schema_node(
+    value: Any,
+    schema: dict[str, Any] | bool,
+    root: dict[str, Any],
+    path: list[str | int],
+    errors: list[str],
+) -> None:
+    if schema is True:
+        return
+    if schema is False:
+        errors.append(f"{_json_path(path)}: {value!r} is not allowed")
+        return
+
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        _validate_schema_node(value, _resolve_json_pointer(ref, root), root, path, errors)
+
+    expected_type = schema.get("type")
+    if expected_type is not None:
+        allowed = [expected_type] if isinstance(expected_type, str) else list(expected_type)
+        if not any(_matches_json_type(value, t) for t in allowed):
+            errors.append(f"{_json_path(path)}: {value!r} is not of type {expected_type!r}")
+
+    if "const" in schema and not _json_equal(value, schema["const"]):
+        errors.append(f"{_json_path(path)}: {schema['const']!r} was expected")
+
+    if "enum" in schema and not any(_json_equal(value, item) for item in schema["enum"]):
+        errors.append(f"{_json_path(path)}: {value!r} is not one of {schema['enum']!r}")
+
+    if isinstance(value, str):
+        min_len = schema.get("minLength")
+        if min_len is not None and len(value) < min_len:
+            errors.append(f"{_json_path(path)}: {value!r} is too short (minLength={min_len})")
+        max_len = schema.get("maxLength")
+        if max_len is not None and len(value) > max_len:
+            errors.append(f"{_json_path(path)}: {value!r} is too long (maxLength={max_len})")
+        pattern = schema.get("pattern")
+        if isinstance(pattern, str) and re.search(pattern, value) is None:
+            errors.append(f"{_json_path(path)}: {value!r} does not match {pattern!r}")
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        finite = math.isfinite(float(value))
+        if finite:
+            if "minimum" in schema and value < schema["minimum"]:
+                errors.append(
+                    f"{_json_path(path)}: {value} is less than the minimum of {schema['minimum']}"
+                )
+            if "maximum" in schema and value > schema["maximum"]:
+                errors.append(
+                    f"{_json_path(path)}: {value} is greater than "
+                    f"the maximum of {schema['maximum']}"
+                )
+            if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+                errors.append(
+                    f"{_json_path(path)}: {value} must be > {schema['exclusiveMinimum']}"
+                )
+            if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+                errors.append(
+                    f"{_json_path(path)}: {value} must be < {schema['exclusiveMaximum']}"
+                )
+
+    if isinstance(value, dict):
+        for req_key in schema.get("required", ()):
+            if req_key not in value:
+                errors.append(f"{_json_path(path)}: {req_key!r} is a required property")
+        props = schema.get("properties", {})
+        for prop_key, subschema in props.items():
+            if prop_key in value:
+                _validate_schema_node(value[prop_key], subschema, root, [*path, prop_key], errors)
+        if "additionalProperties" in schema:
+            addl = schema["additionalProperties"]
+            known = set(props.keys())
+            if addl is False:
+                extra = sorted(str(k) for k in value if k not in known)
+                if extra:
+                    errors.append(
+                        f"{_json_path(path)}: Additional properties are not allowed "
+                        f"({', '.join(extra)} were unexpected)"
+                    )
+            elif isinstance(addl, dict):
+                for k, v in value.items():
+                    if k not in known:
+                        _validate_schema_node(v, addl, root, [*path, str(k)], errors)
+
+    if isinstance(value, list):
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            errors.append(
+                f"{_json_path(path)}: array has too few items (minItems={schema['minItems']})"
+            )
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errors.append(
+                f"{_json_path(path)}: array has too many items (maxItems={schema['maxItems']})"
+            )
+        if schema.get("uniqueItems") is True:
+            for i in range(len(value)):
+                if any(_json_equal(value[i], value[j]) for j in range(i + 1, len(value))):
+                    errors.append(f"{_json_path(path)}: array items must be unique")
+                    break
+        items_schema = schema.get("items")
+        if isinstance(items_schema, dict):
+            for idx, item in enumerate(value):
+                _validate_schema_node(item, items_schema, root, [*path, idx], errors)
+        contains_schema = schema.get("contains")
+        if isinstance(contains_schema, dict):
+            if not any(
+                not _collect_schema_errors(item, contains_schema, root, [*path, idx])
+                for idx, item in enumerate(value)
+            ):
+                errors.append(f"{_json_path(path)}: array does not contain a matching item")
+
+    for sub in schema.get("allOf", ()):
+        _validate_schema_node(value, sub, root, path, errors)
+
+    if "anyOf" in schema:
+        if not any(not _collect_schema_errors(value, sub, root, path) for sub in schema["anyOf"]):
+            errors.append(
+                f"{_json_path(path)}: {value!r} is not valid under any of the given schemas"
+            )
+
+    if "oneOf" in schema:
+        matched = sum(
+            1 for sub in schema["oneOf"] if not _collect_schema_errors(value, sub, root, path)
+        )
+        if matched != 1:
+            errors.append(
+                f"{_json_path(path)}: {value!r} must match exactly one schema (matched {matched})"
+            )
+
+    if "not" in schema:
+        if not _collect_schema_errors(value, schema["not"], root, path):
+            errors.append(f"{_json_path(path)}: {value!r} matches forbidden 'not' schema")
+
+    if "if" in schema:
+        if not _collect_schema_errors(value, schema["if"], root, path):
+            if "then" in schema:
+                _validate_schema_node(value, schema["then"], root, path, errors)
+        elif "else" in schema:
+            _validate_schema_node(value, schema["else"], root, path, errors)
+
+
+def _pure_stdlib_schema_errors(obj: Any, schema: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    _validate_schema_node(obj, schema, schema, [], errors)
+    return errors
+
+
+def _jsonschema_errors(obj: Any, schema_filename: str, caller_name: str) -> list[str]:
     try:
         import jsonschema
     except ImportError as exc:  # pragma: no cover - exercised only without optional extra
@@ -252,6 +457,13 @@ def _schema_errors(obj: Any, schema_filename: str, caller_name: str) -> list[str
         key=lambda err: ([str(p) for p in err.absolute_path], err.message),
     )
     return [f"{_json_path(err.absolute_path)}: {err.message}" for err in errors]
+
+
+def _schema_errors(obj: Any, schema_filename: str, caller_name: str) -> list[str]:
+    try:
+        return _jsonschema_errors(obj, schema_filename, caller_name)
+    except RuntimeError:
+        return _pure_stdlib_schema_errors(obj, _load_schema_cached(schema_filename))
 
 
 def _local_authority_error(authority: str) -> str | None:
@@ -300,26 +512,38 @@ def _local_authority_error(authority: str) -> str | None:
         ip = ipaddress.ip_address(host)
     except ValueError:
         lowered = host.lower()
+        if lowered in _METADATA_HOSTS:
+            return (
+                f"local_authority {authority!r} must resolve to loopback, RFC1918 LAN IP, "
+                "localhost, or .local/.lan hostname (public/metadata hosts forbidden)"
+            )
         if lowered == "localhost":
             return None
-        if lowered.endswith(_LOCAL_SUFFIXES) and len(lowered) > 6:
+        if any(
+            lowered.endswith(suffix) and len(lowered) > len(suffix) for suffix in _LOCAL_SUFFIXES
+        ):
             labels = lowered.split(".")
             if all(_SINGLE_LABEL_HOST_RE.match(lbl) for lbl in labels):
                 return None
-        if _SINGLE_LABEL_HOST_RE.match(lowered) and lowered != "metadata":
+        if _SINGLE_LABEL_HOST_RE.match(lowered) and not _NUMERIC_SINGLE_LABEL_RE.match(lowered):
             return None
         return (
             f"local_authority {authority!r} must resolve to loopback, RFC1918 LAN IP, "
             "localhost, or .local/.lan hostname (public/metadata hosts forbidden)"
         )
 
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+
     if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
         return f"local_authority {authority!r} forbids link-local, multicast, or unspecified IPs"
     if ip.is_loopback:
         return None
+    if ip.is_reserved:
+        return f"local_authority {authority!r} forbids reserved IPs"
     if isinstance(ip, ipaddress.IPv4Address) and any(ip in net for net in _SITE_LOCAL_V4_NETS):
         return None
-    if isinstance(ip, ipaddress.IPv6Address) and ip.is_private:
+    if isinstance(ip, ipaddress.IPv6Address) and ip in _ULA_V6_NET:
         return None
     return f"local_authority {authority!r} must be loopback or RFC1918 LAN IP"
 
@@ -356,10 +580,38 @@ def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
     elif msg_type == "rpc_req":
         req_path = payload.get("path")
         if isinstance(req_path, str):
-            if "://" in req_path or ".." in req_path.split("/"):
+            bad_path = (
+                not req_path.startswith("/")
+                or req_path.startswith("//")
+                or "://" in req_path
+                or "\\" in req_path
+                or ".." in req_path.split("/")
+            )
+            if not bad_path:
+                decoded = req_path
+                for _ in range(2):
+                    decoded = unquote(decoded)
+                    if (
+                        decoded.startswith("//")
+                        or "://" in decoded
+                        or "\\" in decoded
+                        or ".." in decoded.split("/")
+                    ):
+                        bad_path = True
+                        break
+            if bad_path:
                 errors.append(
-                    f"payload.path: {req_path!r} must be a relative path without '://' or '..'"
+                    f"payload.path: {req_path!r} must be a relative path starting with '/' "
+                    "without '//', '://', '\\\\', or '..' traversal segments"
                 )
+
+    elif msg_type == "telemetry_batch":
+        wal_first = payload.get("wal_first_seq")
+        wal_last = payload.get("wal_last_seq")
+        if _is_non_bool_int(wal_first) and _is_non_bool_int(wal_last) and wal_first > wal_last:
+            errors.append(
+                f"payload.wal_last_seq: {wal_last} must be >= wal_first_seq ({wal_first})"
+            )
 
     elif msg_type == "canary_rollback":
         phase = payload.get("phase")
@@ -386,9 +638,23 @@ def validate_edge_tunnel_envelope(obj: dict[str, Any]) -> list[str]:
     """Validate one C14 cloud-edge WSS mTLS tunnel envelope.
 
     Returns ALL validation errors (empty list = valid), each prefixed with the
-    offending JSON path. Raises ``RuntimeError`` if ``jsonschema`` is missing.
+    offending JSON path. Works with pure Python stdlib when ``jsonschema`` is
+    not installed.
     """
     errors = _schema_errors(obj, C14_SCHEMA_FILENAME, "validate_edge_tunnel_envelope")
+    if isinstance(obj, dict):
+        errors.extend(_c14_semantic_errors(obj))
+    return errors
+
+
+def validate_edge_tunnel_envelope_jsonschema(obj: dict[str, Any]) -> list[str]:
+    """Validate one C14 envelope via the optional ``jsonschema`` dependency.
+
+    Raises ``RuntimeError`` if ``jsonschema`` is not installed.
+    """
+    errors = _jsonschema_errors(
+        obj, C14_SCHEMA_FILENAME, "validate_edge_tunnel_envelope_jsonschema"
+    )
     if isinstance(obj, dict):
         errors.extend(_c14_semantic_errors(obj))
     return errors
@@ -437,19 +703,36 @@ def _c15_semantic_errors(
                     f"computed canonical payload digest {expected_hash!r}"
                 )
 
+    if obj.get("mode") == "dry_run" and obj.get("authorizes_motion") is True:
+        errors.append("authorizes_motion: mode 'dry_run' cannot set authorizes_motion=true")
+
+    plan_station = obj.get("target_station")
+    plan_station_norm = plan_station.lower() if isinstance(plan_station, str) else ""
+
     steps = obj.get("steps")
     if isinstance(steps, list):
-        interlock_seen = False
+        interlocked_stations: set[str] = set()
         for idx, step in enumerate(steps):
             if not isinstance(step, dict):
                 continue
             node_type = step.get("node_type")
             skill_id = step.get("skill_id")
-            if node_type == "equipment_interlock" or skill_id == "equipment_interlock":
-                interlock_seen = True
+            raw_station = step.get("target_station")
+            effective_station = (
+                raw_station
+                if isinstance(raw_station, str) and raw_station
+                else (plan_station if isinstance(plan_station, str) and plan_station else None)
+            )
+            station_norm = (
+                effective_station.lower()
+                if isinstance(effective_station, str)
+                else plan_station_norm
+            )
 
-            station = step.get("target_station")
-            station_norm = station.lower() if isinstance(station, str) else ""
+            if node_type == "equipment_interlock" or skill_id == "equipment_interlock":
+                if station_norm:
+                    interlocked_stations.add(station_norm)
+
             needs_interlock = (
                 station_norm in C15_CONTROLLED_STATIONS
                 and (
@@ -458,22 +741,39 @@ def _c15_semantic_errors(
                     or step.get("interlock_required") is True
                 )
             )
-            if needs_interlock and not interlock_seen:
+            if needs_interlock and station_norm not in interlocked_stations:
                 errors.append(
-                    f"steps[{idx}]: controlled station {station!r} grasp/pick-and-place "
-                    "requires a preceding equipment_interlock step"
+                    f"steps[{idx}]: controlled station {effective_station!r} grasp/pick-and-place "
+                    "requires a preceding equipment_interlock step for that station"
                 )
 
             if node_type == "loop":
+                has_step_iters = "max_iterations" in step
                 params = step.get("params")
-                param_iters = params.get("max_iterations") if isinstance(params, dict) else None
-                if _is_non_bool_int(param_iters) and not (
-                    1 <= param_iters <= C15_MAX_LOOP_ITERATIONS
-                ):
+                has_param_iters = isinstance(params, dict) and "max_iterations" in params
+                if not has_step_iters and not has_param_iters:
                     errors.append(
-                        f"steps[{idx}].params.max_iterations: {param_iters} must be in "
-                        f"1..{C15_MAX_LOOP_ITERATIONS}"
+                        f"steps[{idx}].max_iterations: loop step requires integer "
+                        f"max_iterations in 1..{C15_MAX_LOOP_ITERATIONS}"
                     )
+                if has_step_iters:
+                    step_iters = step["max_iterations"]
+                    if not _is_non_bool_int(step_iters) or not (
+                        1 <= step_iters <= C15_MAX_LOOP_ITERATIONS
+                    ):
+                        errors.append(
+                            f"steps[{idx}].max_iterations: {step_iters!r} must be an integer "
+                            f"in 1..{C15_MAX_LOOP_ITERATIONS}"
+                        )
+                if has_param_iters:
+                    param_iters = params["max_iterations"]
+                    if not _is_non_bool_int(param_iters) or not (
+                        1 <= param_iters <= C15_MAX_LOOP_ITERATIONS
+                    ):
+                        errors.append(
+                            f"steps[{idx}].params.max_iterations: {param_iters!r} must be an "
+                            f"integer in 1..{C15_MAX_LOOP_ITERATIONS}"
+                        )
 
     crn_gate = obj.get("crn_gate")
     if isinstance(crn_gate, dict) and obj.get("authorizes_motion") is True:
@@ -497,11 +797,25 @@ def validate_skill_plan(
 ) -> list[str]:
     """Validate one C15 ``skill_plan_v1`` contract payload.
 
+    Works with pure Python stdlib when ``jsonschema`` is not installed.
     Set ``verify_canonical_hash=True`` to also assert that
     ``signature.canonical_payload_sha256`` equals
     :func:`compute_canonical_payload_sha256`.
     """
     errors = _schema_errors(obj, C15_SCHEMA_FILENAME, "validate_skill_plan")
+    if isinstance(obj, dict):
+        errors.extend(_c15_semantic_errors(obj, verify_canonical_hash=verify_canonical_hash))
+    return errors
+
+
+def validate_skill_plan_jsonschema(
+    obj: dict[str, Any], *, verify_canonical_hash: bool = False
+) -> list[str]:
+    """Validate one C15 ``skill_plan_v1`` payload via the optional ``jsonschema`` dependency.
+
+    Raises ``RuntimeError`` if ``jsonschema`` is not installed.
+    """
+    errors = _jsonschema_errors(obj, C15_SCHEMA_FILENAME, "validate_skill_plan_jsonschema")
     if isinstance(obj, dict):
         errors.extend(_c15_semantic_errors(obj, verify_canonical_hash=verify_canonical_hash))
     return errors
@@ -549,8 +863,25 @@ def _c16_semantic_errors(obj: dict[str, Any]) -> list[str]:
             errors.append(
                 "recovery_required: c2_placed_rod_ready cannot set recovery_required=true"
             )
-        if event == "recovery_required" and obj.get("rod_ready") is True:
-            errors.append("rod_ready: recovery_required cannot report rod_ready=true")
+        if event == "task_completed":
+            if obj.get("task_state") not in ("completed", "SUCCEEDED"):
+                errors.append(
+                    "task_state: task_completed requires task_state in ('completed', 'SUCCEEDED')"
+                )
+            if "recovery_required" in obj and obj.get("recovery_required") is not False:
+                errors.append(
+                    "recovery_required: task_completed requires "
+                    "recovery_required=false when present"
+                )
+            if "error_code" in obj and obj.get("error_code") is not None:
+                errors.append("error_code: task_completed requires error_code=null when present")
+        if event == "recovery_required":
+            if obj.get("rod_ready") is True:
+                errors.append("rod_ready: recovery_required cannot report rod_ready=true")
+            if obj.get("task_state") in ("completed", "SUCCEEDED"):
+                errors.append(
+                    "task_state: recovery_required cannot report completed or SUCCEEDED task_state"
+                )
         embedded = obj.get("rsi_case_bundle")
         if isinstance(embedded, dict) and isinstance(embedded.get("created_cst"), str):
             why = _cst_calendar_error(embedded["created_cst"])
@@ -571,8 +902,24 @@ def _c16_semantic_errors(obj: dict[str, Any]) -> list[str]:
 
 
 def validate_partner_task_webhook(obj: dict[str, Any]) -> list[str]:
-    """Validate one C16 partner task submit, webhook event, or ``r1_rsi_case_bundle_v1``."""
+    """Validate one C16 partner task submit, webhook event, or ``r1_rsi_case_bundle_v1``.
+
+    Works with pure Python stdlib when ``jsonschema`` is not installed.
+    """
     errors = _schema_errors(obj, C16_SCHEMA_FILENAME, "validate_partner_task_webhook")
+    if isinstance(obj, dict):
+        errors.extend(_c16_semantic_errors(obj))
+    return errors
+
+
+def validate_partner_task_webhook_jsonschema(obj: dict[str, Any]) -> list[str]:
+    """Validate one C16 payload via the optional ``jsonschema`` dependency.
+
+    Raises ``RuntimeError`` if ``jsonschema`` is not installed.
+    """
+    errors = _jsonschema_errors(
+        obj, C16_SCHEMA_FILENAME, "validate_partner_task_webhook_jsonschema"
+    )
     if isinstance(obj, dict):
         errors.extend(_c16_semantic_errors(obj))
     return errors
@@ -589,8 +936,10 @@ def sign_mnesis_webhook_payload(
     timestamp: int | None = None,
 ) -> str:
     """Create an ``X-Mnesis-Signature`` header value (``t=<unix_s>,v1=<hmac_sha256>``)."""
-    ts = int(time.time()) if timestamp is None else int(timestamp)
     secret_bytes = _to_bytes(secret)
+    if not secret_bytes:
+        raise ValueError("secret must not be empty")
+    ts = int(time.time()) if timestamp is None else int(timestamp)
     body_bytes = _to_bytes(body)
     signed_payload = f"{ts}.".encode() + body_bytes
     digest = hmac.new(secret_bytes, signed_payload, hashlib.sha256).hexdigest()
@@ -607,17 +956,22 @@ def verify_mnesis_signature_header(
 ) -> bool:
     """Verify an ``X-Mnesis-Signature`` header in constant time.
 
-    Supports both ``t=<unix_s>,v1=<64-hex>`` (recommended timestamped format) and
-    ``sha256=<64-hex>`` (raw body HMAC). Returns ``False`` on malformed headers,
-    expired timestamps (when ``tolerance_s`` is set), or mismatched digests.
+    Supports ``t=<unix_s>,v1=<64-hex>`` (recommended timestamped format) and
+    untimestamped ``sha256=<64-hex>`` (allowed only when ``tolerance_s is None``).
+    Returns ``False`` on empty secrets, malformed headers, expired timestamps
+    (when ``tolerance_s`` is set), or mismatched digests.
     """
     if not isinstance(header_value, str) or not header_value.strip():
         return False
     secret_bytes = _to_bytes(secret)
+    if not secret_bytes:
+        return False
     body_bytes = _to_bytes(body)
     stripped = header_value.strip()
 
     if stripped.startswith("sha256="):
+        if tolerance_s is not None:
+            return False
         provided = stripped[len("sha256=") :].strip().lower()
         if not _SHA256_HEX_RE.match(provided):
             return False
@@ -633,10 +987,14 @@ def verify_mnesis_signature_header(
 
     ts_str = parts.get("t")
     v1_hex = parts.get("v1", "").lower()
-    if ts_str is None or not ts_str.lstrip("-").isdigit() or not _SHA256_HEX_RE.match(v1_hex):
+    if ts_str is None or not _ASCII_INT_RE.fullmatch(ts_str) or not _SHA256_HEX_RE.match(v1_hex):
         return False
 
-    ts = int(ts_str)
+    try:
+        ts = int(ts_str)
+    except ValueError:
+        return False
+
     if tolerance_s is not None:
         current = int(time.time()) if now is None else int(now)
         if abs(current - ts) > tolerance_s:
