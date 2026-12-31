@@ -1,0 +1,718 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Mnesis-Labs/mnesis-canonical/blob/main/contracts/c14-edge-tunnel-envelope.schema.json",
+  "title": "Mnesis Cloud-Edge WSS mTLS Tunnel Envelope (C14)",
+  "description": "Draft 2020-12 envelope schema for outbound WSS mTLS (:443) signaling and control between mnesis-edge-agent (Plane B) and mnesis-cloud-relay (Plane C). Enforces mandatory tenant_id, site_id, seq, ts_ns, type, and typed payload across all 7 tunnel message types (hello, manifest_sync, rpc_req, rpc_resp, telemetry_batch, estop_broadcast, canary_rollback). Authority: CONTRACTS.md C14 (CLD-CAN-1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tenant_id", "site_id", "seq", "ts_ns", "type", "payload"],
+  "properties": {
+    "schema_version": {
+      "description": "Optional C14 envelope contract version tag (\"c14/1.0\" or \"c14.v1\").",
+      "type": "string",
+      "enum": ["c14/1.0", "c14.v1"]
+    },
+    "tenant_id": {
+      "description": "Tenant identifier bound to the mTLS client certificate and Cloud SQL isolation key.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "site_id": {
+      "description": "Physical site identifier bound to the edge agent's SiteDeviceManifest.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "seq": {
+      "description": "Monotonic per-session message sequence number (non-negative integer).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ts_ns": {
+      "description": "Sender Unix timestamp in integer nanoseconds (>= 0).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "description": "Tunnel message discriminator across the 7 supported C14 message types.",
+      "type": "string",
+      "enum": [
+        "hello",
+        "manifest_sync",
+        "rpc_req",
+        "rpc_resp",
+        "telemetry_batch",
+        "estop_broadcast",
+        "canary_rollback"
+      ]
+    },
+    "msg_id": {
+      "description": "Optional unique message identifier (e.g., UUID) for deduplication and audit tracing.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation_id": {
+      "description": "Optional correlation identifier pairing rpc_resp to rpc_req or canary_rollback ack to command.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "device_id": {
+      "description": "Optional target or source device identifier registered in SiteDeviceManifest.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "trace_id": {
+      "description": "Optional distributed trace identifier propagated across Cloud Relay, Edge Agent, and Orin.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "payload": {
+      "description": "Typed message payload whose structure is determined by the envelope `type` field.",
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "type": { "const": "hello" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_hello" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "manifest_sync" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_manifest_sync" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "rpc_req" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_rpc_req" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "rpc_resp" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_rpc_resp" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "telemetry_batch" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_telemetry_batch" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "estop_broadcast" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_estop_broadcast" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "type": { "const": "canary_rollback" } },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": { "payload": { "$ref": "#/$defs/payload_canary_rollback" } }
+      }
+    }
+  ],
+  "$defs": {
+    "payload_hello": {
+      "type": "object",
+      "description": "Edge agent handshake payload sent immediately after mTLS WSS tunnel establishment.",
+      "additionalProperties": false,
+      "required": ["agent_id", "edge_role", "software_version", "orin_connected"],
+      "properties": {
+        "agent_id": {
+          "description": "Stable identifier of the edge agent process/host.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "edge_role": {
+          "description": "Failover role of this edge node: primary, standby, or standalone.",
+          "type": "string",
+          "enum": ["primary", "standby", "standalone"]
+        },
+        "software_version": {
+          "description": "Version or git tag/SHA of the running mnesis-edge-agent.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "orin_connected": {
+          "description": "Whether the local Orin/robot real-time compute node is currently reachable.",
+          "type": "boolean"
+        },
+        "libddsc_version": {
+          "description": "Optional CycloneDDS native library version verified at startup (e.g., \"0.10.2\").",
+          "type": "string",
+          "minLength": 1
+        },
+        "rtc_offset_s": {
+          "description": "Optional measured RTC clock offset in seconds against reference time.",
+          "type": "number"
+        },
+        "embodiment_ids": {
+          "description": "Optional list of robot embodiment identifiers managed at this site.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "capabilities": {
+          "description": "Optional list of edge agent capabilities advertised to Cloud Relay.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "uptime_s": {
+          "description": "Optional edge agent process uptime in seconds.",
+          "type": "number",
+          "minimum": 0
+        },
+        "protocol_version": {
+          "description": "Optional tunnel wire protocol version string.",
+          "type": "string",
+          "minLength": 1
+        },
+        "cert_fingerprint_sha256": {
+          "description": "Optional lowercase hex SHA-256 fingerprint of the mTLS client certificate.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "site_device_entry": {
+      "type": "object",
+      "description": "One local device entry in SiteDeviceManifest used by EdgeTransportRouter for zero-SSRF dispatch.",
+      "additionalProperties": false,
+      "required": ["device_id", "kind", "protocol", "local_authority"],
+      "properties": {
+        "device_id": {
+          "description": "Unique site-local device identifier (e.g., \"r1d_orin\", \"nova5_14\", \"lift_114\").",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "kind": {
+          "description": "Device classification (e.g., \"robot\", \"arm\", \"modbus_lift\", \"camera\", \"gateway\").",
+          "type": "string",
+          "minLength": 1
+        },
+        "protocol": {
+          "description": "LAN transport protocol used by the edge agent to reach this device.",
+          "type": "string",
+          "enum": [
+            "http",
+            "https",
+            "ws",
+            "wss",
+            "tcp_ascii",
+            "modbus_tcp",
+            "dds",
+            "rtsp",
+            "mjpeg"
+          ]
+        },
+        "local_authority": {
+          "description": "Site-local host or host:port authority (loopback or RFC1918 LAN only; never a URL scheme, path, or cloud metadata address).",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^/\\s\\x00-\\x1f\\x7f]+$"
+        },
+        "allowed_methods": {
+          "description": "Optional HTTP/RPC methods permitted for this device.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["GET", "POST", "PUT", "DELETE"]
+          }
+        },
+        "allowed_paths": {
+          "description": "Optional allowlisted relative request path prefixes for this device.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^/[^\\s]*$"
+          }
+        },
+        "hardware_gated": {
+          "description": "Whether mutating commands to this device require explicit hardware confirmation.",
+          "type": "boolean"
+        },
+        "online": {
+          "description": "Current local reachability state of the device.",
+          "type": "boolean"
+        },
+        "port": {
+          "description": "Optional explicit numeric TCP/UDP port.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "metadata": {
+          "description": "Optional extensible device metadata bag.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "payload_manifest_sync": {
+      "type": "object",
+      "description": "SiteDeviceManifest synchronization payload registering site-local devices for zero-SSRF routing.",
+      "additionalProperties": false,
+      "required": ["manifest_version", "manifest_sha256", "devices"],
+      "properties": {
+        "manifest_version": {
+          "description": "Monotonic manifest revision number or version string.",
+          "type": ["string", "integer"],
+          "minimum": 1,
+          "minLength": 1
+        },
+        "manifest_sha256": {
+          "description": "Lowercase hex SHA-256 digest of the canonical device manifest.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "devices": {
+          "description": "Non-empty list of site-local device entries authorized for this tunnel.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/site_device_entry" }
+        },
+        "generated_at_ns": {
+          "description": "Optional Unix nanosecond timestamp when this manifest snapshot was generated.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "edge_role": {
+          "description": "Optional role of the edge agent emitting this manifest.",
+          "type": "string",
+          "enum": ["primary", "standby", "standalone"]
+        }
+      }
+    },
+    "payload_rpc_req": {
+      "type": "object",
+      "description": "Cloud-to-edge multiplexed device RPC request routed strictly by registered device_id and relative path.",
+      "additionalProperties": false,
+      "required": ["request_id", "device_id", "method", "path"],
+      "properties": {
+        "request_id": {
+          "description": "Unique RPC request identifier echoed in rpc_resp.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "device_id": {
+          "description": "Registered target device_id resolved strictly via SiteDeviceManifest (zero SSRF).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "method": {
+          "description": "HTTP/RPC verb to execute against the local device proxy.",
+          "type": "string",
+          "enum": ["GET", "POST", "PUT", "DELETE"]
+        },
+        "path": {
+          "description": "Relative target path starting with `/`; must not start with `//`, contain `://`, backslashes `\\`, `..` or percent-encoded dot-segment traversals, or whitespace.",
+          "type": "string",
+          "pattern": "^(?=/)(?!//)(?!.*://)(?!.*(?:^|/|;|%2[fF]|%5[cC]|%3[bB])(?:\\.|%2[eE]){1,2}(?:/|%2[fF]|%5[cC]|[?#;]|%3[fF]|%23|%3[bB]|$))/[^\\s\\\\\\x00-\\x1f\\x7f]*$"
+        },
+        "query": {
+          "description": "Optional query parameters map or pre-encoded query string.",
+          "type": ["object", "string"]
+        },
+        "headers": {
+          "description": "Optional sanitized request headers forwarded to the local endpoint.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "body": {
+          "description": "Optional JSON or text request body.",
+          "type": ["object", "array", "string", "null"]
+        },
+        "timeout_ms": {
+          "description": "Optional request timeout in milliseconds (1..300000).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300000
+        },
+        "hardware_gate": {
+          "description": "Optional explicit physical hardware actuation confirmation context.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["confirmed", "allow_hardware"],
+          "properties": {
+            "confirmed": {
+              "description": "Explicit operator/caller confirmation flag.",
+              "type": "boolean"
+            },
+            "allow_hardware": {
+              "description": "Explicit permission to actuate physical hardware rather than dry-run/sim.",
+              "type": "boolean"
+            },
+            "confirm_header": {
+              "description": "Optional confirmation header value (e.g., \"X-R1A7D-Confirm: confirmed\").",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "payload_rpc_resp": {
+      "type": "object",
+      "description": "Edge-to-cloud multiplexed RPC response correlated to a prior rpc_req.",
+      "additionalProperties": false,
+      "required": ["request_id", "device_id", "status", "ok"],
+      "properties": {
+        "request_id": {
+          "description": "Matching request_id from the originating rpc_req.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "device_id": {
+          "description": "Device identifier that handled (or failed to handle) the request.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "status": {
+          "description": "HTTP-equivalent status code (100..599, e.g. 200, 403, 503 on tunnel/device loss).",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "ok": {
+          "description": "Whether the RPC call succeeded.",
+          "type": "boolean"
+        },
+        "headers": {
+          "description": "Optional response headers returned by the local service.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "body": {
+          "description": "Optional response payload.",
+          "type": ["object", "array", "string", "null"]
+        },
+        "error": {
+          "description": "Optional human-readable error message, or null when ok is true.",
+          "type": ["string", "null"]
+        },
+        "error_code": {
+          "description": "Optional machine-readable error code (e.g., upstream_tunnel_idle, R1_ORIN_OFFLINE).",
+          "type": ["string", "null"]
+        },
+        "latency_ms": {
+          "description": "Optional edge-local round-trip execution latency in milliseconds.",
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "telemetry_record": {
+      "type": "object",
+      "description": "Single telemetry record inside a telemetry_batch message.",
+      "additionalProperties": false,
+      "required": ["record_kind", "recorded_at_ns", "data"],
+      "properties": {
+        "record_kind": {
+          "description": "Category of telemetry record.",
+          "type": "string",
+          "enum": [
+            "run_log",
+            "device_status",
+            "blackbox_slice",
+            "joint_telemetry",
+            "heartbeat"
+          ]
+        },
+        "recorded_at_ns": {
+          "description": "Unix nanosecond timestamp when this record was captured at the edge.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "device_id": {
+          "description": "Optional originating device identifier.",
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "description": "Structured telemetry record payload.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "payload_telemetry_batch": {
+      "type": "object",
+      "description": "Edge-to-cloud batched telemetry, blackbox slice metadata, or SQLite WAL offline replay batch.",
+      "additionalProperties": false,
+      "required": ["batch_id", "records", "offline_buffered"],
+      "properties": {
+        "batch_id": {
+          "description": "Unique batch identifier for idempotent ingestion and WAL checkpointing.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "records": {
+          "description": "Non-empty array of captured telemetry records.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/telemetry_record" }
+        },
+        "offline_buffered": {
+          "description": "True when this batch is being replayed from the edge SQLite WAL offline queue.",
+          "type": "boolean"
+        },
+        "dropped_count": {
+          "description": "Optional count of records dropped prior to this batch due to ring-buffer bounds.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "wal_first_seq": {
+          "description": "Optional first SQLite WAL sequence number in this replay batch.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "wal_last_seq": {
+          "description": "Optional last SQLite WAL sequence number in this replay batch.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "payload_estop_broadcast": {
+      "type": "object",
+      "description": "L0 safety emergency stop broadcast enforcing latched hold_on_end behavior.",
+      "additionalProperties": false,
+      "required": [
+        "estop_id",
+        "priority",
+        "reason",
+        "actor",
+        "scope",
+        "latch",
+        "hold_on_end",
+        "issued_at_ns"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "scope": { "const": "device" } },
+            "required": ["scope"]
+          },
+          "then": {
+            "required": ["device_id"]
+          }
+        }
+      ],
+      "properties": {
+        "estop_id": {
+          "description": "Unique emergency stop event identifier.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "priority": {
+          "description": "Safety priority tier; must always be \"L0\" for E-STOP broadcasts.",
+          "type": "string",
+          "const": "L0"
+        },
+        "reason": {
+          "description": "Human- and audit-readable reason for triggering E-STOP.",
+          "type": "string",
+          "minLength": 1
+        },
+        "actor": {
+          "description": "Identity of the operator, service, or watchdog initiating E-STOP.",
+          "type": "string",
+          "minLength": 1
+        },
+        "actor_role": {
+          "description": "Optional role classification of the initiating actor.",
+          "type": "string",
+          "enum": ["operator", "supervisor", "admin", "watchdog", "system"]
+        },
+        "scope": {
+          "description": "Target blast radius of the E-STOP: single device, entire site, or all sites.",
+          "type": "string",
+          "enum": ["site", "device", "all"]
+        },
+        "device_id": {
+          "description": "Target device identifier (required when scope == \"device\").",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "latch": {
+          "description": "Must be true: E-STOP broadcasts latch until explicitly cleared by safe recovery.",
+          "type": "boolean",
+          "const": true
+        },
+        "hold_on_end": {
+          "description": "Must be true: actuators hold position/torque safely rather than dropping payload.",
+          "type": "boolean",
+          "const": true
+        },
+        "modbus_114_stop": {
+          "description": "Optional flag indicating whether .114 lift Modbus emergency stop (FC06 reg 6 = 0xFFFF) was triggered.",
+          "type": "boolean"
+        },
+        "source_channel": {
+          "description": "Optional physical or network origin channel of the E-STOP trigger.",
+          "type": "string",
+          "enum": ["lan_direct", "cloud_relay", "deadman_timeout", "hardware_button"]
+        },
+        "issued_at_ns": {
+          "description": "Unix nanosecond timestamp when the E-STOP was issued.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "payload_canary_rollback": {
+      "type": "object",
+      "description": "G7 canary rollback command or receipt enforcing the <= 30.0s SLA limit.",
+      "additionalProperties": false,
+      "required": [
+        "rollback_id",
+        "phase",
+        "reason",
+        "trigger_source",
+        "from_version",
+        "to_version",
+        "sla_limit_s"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "phase": { "const": "ack" } },
+            "required": ["phase"]
+          },
+          "then": {
+            "required": ["elapsed_s", "within_sla_30s", "ack_token"]
+          }
+        }
+      ],
+      "properties": {
+        "rollback_id": {
+          "description": "Unique rollback execution identifier.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "phase": {
+          "description": "Lifecycle phase of the canary rollback: command, ack, or failed.",
+          "type": "string",
+          "enum": ["command", "ack", "failed"]
+        },
+        "reason": {
+          "description": "Trigger reason for rolling back the canary deployment.",
+          "type": "string",
+          "minLength": 1
+        },
+        "trigger_source": {
+          "description": "Component or policy that triggered rollback (e.g., \"g7_canary_rollback\").",
+          "type": "string",
+          "minLength": 1
+        },
+        "from_version": {
+          "description": "Canary release version being rolled back from.",
+          "type": "string",
+          "minLength": 1
+        },
+        "to_version": {
+          "description": "Previous stable release version being restored.",
+          "type": "string",
+          "minLength": 1
+        },
+        "from_sha": {
+          "description": "Optional git commit SHA (7..40 lowercase hex chars) of the failing canary.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$"
+        },
+        "to_sha": {
+          "description": "Optional git commit SHA (7..40 lowercase hex chars) of the restored stable version.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{7,40}$"
+        },
+        "sla_limit_s": {
+          "description": "Maximum allowed rollback SLA duration in seconds (must be > 0 and <= 30.0).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 30.0
+        },
+        "elapsed_s": {
+          "description": "Measured rollback duration in seconds (required when phase == \"ack\").",
+          "type": "number",
+          "minimum": 0
+        },
+        "within_sla_30s": {
+          "description": "Whether the completed rollback finished within the 30s SLA (required when phase == \"ack\").",
+          "type": "boolean"
+        },
+        "ack_token": {
+          "description": "Edge-signed or unique acknowledgement token (required when phase == \"ack\").",
+          "type": "string",
+          "minLength": 1
+        },
+        "blackbox_slice_id": {
+          "description": "Optional 20s blackbox slice identifier captured alongside rollback.",
+          "type": "string",
+          "minLength": 1
+        },
+        "dag_id": {
+          "description": "Optional affected execution DAG identifier, or null.",
+          "type": ["string", "null"]
+        },
+        "error": {
+          "description": "Optional failure detail when phase == \"failed\", or null.",
+          "type": ["string", "null"]
+        }
+      }
+    }
+  }
+}
