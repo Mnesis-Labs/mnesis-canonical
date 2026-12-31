@@ -14,6 +14,7 @@ worker 是无头 claude CLI；本脚本只负责排队与记账，**不 push、�
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -47,12 +48,19 @@ _RC_MEANING = {
 }
 
 
-def _safe_print(text: str) -> None:
+def _safe_print(text: str, *, file=None) -> None:
+    stream = sys.stdout if file is None else file
     try:
-        print(text, flush=True)
-    except UnicodeEncodeError:
-        enc = getattr(sys.stdout, "encoding", None) or "ascii"
-        print(text.encode(enc, errors="replace").decode(enc), flush=True)
+        print(text, file=stream, flush=True)
+    except (LookupError, UnicodeEncodeError):
+        enc = getattr(stream, "encoding", None) or "utf-8"
+        try:
+            safe = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        except LookupError:
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        if safe == text and enc.lower() not in ("ascii", "us-ascii"):
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        print(safe, file=stream, flush=True)
 
 
 def note(msg: str) -> None:
@@ -74,6 +82,11 @@ _UV_ARG_FLAGS = frozenset({
     "--extra-index-url", "--default-index",
 })
 _TIMEOUT_ARG_FLAGS = frozenset({"-s", "--signal", "-k", "--kill-after"})
+_SUDO_ARG_FLAGS = frozenset({
+    "-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U",
+    "--user", "--group", "--chdir", "--prompt", "--role", "--type",
+    "--other-user", "--command-timeout",
+})
 
 
 def _basename_lower(token: str) -> str:
@@ -90,7 +103,7 @@ def _tokenize_raw(cmdline: str) -> list[str]:
     try:
         return shlex.split(cmdline, posix=False)
     except ValueError:
-        return cmdline.split()
+        return []
 
 
 def _split_shell_segments(script: str) -> list[str]:
@@ -110,6 +123,11 @@ def _split_shell_segments(script: str) -> list[str]:
                 buf.append(script[i + 1])
                 i += 1
             i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(script[i + 1])
+            i += 2
             continue
         if ch in ("'", '"'):
             quote = ch
@@ -149,7 +167,35 @@ def _is_dev_local_tokens(raw_tokens: list[str], *, _depth: int = 0) -> bool:
     if exe == "dev_local.py":
         return True
     if exe == "exec":
-        return _is_dev_local_tokens(raw_tokens[1:], _depth=_depth + 1)
+        j = 1
+        while j < len(tokens):
+            tok = tokens[j]
+            if tok == "--":
+                j += 1
+                break
+            if tok == "-a":
+                j += 2
+                continue
+            if tok.startswith("-"):
+                j += 1
+                continue
+            break
+        return _is_dev_local_tokens(raw_tokens[j:], _depth=_depth + 1)
+    if exe == "sudo":
+        j = 1
+        while j < len(tokens):
+            tok = tokens[j]
+            if tok == "--":
+                j += 1
+                break
+            if tok in _SUDO_ARG_FLAGS:
+                j += 2
+                continue
+            if tok.startswith("-") or _ENV_ASSIGN_RE.match(tok):
+                j += 1
+                continue
+            break
+        return _is_dev_local_tokens(raw_tokens[j:], _depth=_depth + 1)
     if _PYTHON_EXE_RE.match(exe):
         j = 1
         while j < len(tokens):
@@ -193,8 +239,29 @@ def _is_dev_local_tokens(raw_tokens: list[str], *, _depth: int = 0) -> bool:
         return _is_dev_local_tokens(raw_tokens[j:], _depth=_depth + 1)
     if exe in ("py", "py.exe"):
         j = 1
-        while j < len(tokens) and tokens[j].startswith("-"):
-            j += 1
+        while j < len(tokens):
+            tok = tokens[j]
+            if tok == "--":
+                j += 1
+                break
+            if tok in _PY_ARG_FLAGS:
+                j += 2
+                continue
+            if tok.startswith(("-W", "-X", "--check-hash-based-pycs=", "-V:")) or re.match(
+                r"^-[V]?\d", tok
+            ):
+                j += 1
+                continue
+            if tok in ("-c", "-m") or (
+                tok.startswith("-")
+                and not tok.startswith("--")
+                and ("c" in tok[1:] or "m" in tok[1:])
+            ):
+                return False
+            if tok.startswith("-"):
+                j += 1
+                continue
+            break
         return _is_dev_local_tokens(raw_tokens[j:], _depth=_depth + 1)
     if exe == "env":
         j = 1
@@ -241,8 +308,11 @@ def _is_dev_local_tokens(raw_tokens: list[str], *, _depth: int = 0) -> bool:
             if tok.startswith("-"):
                 j += 1
                 continue
-            j += 1
             break
+        if j < len(tokens):
+            j += 1
+        if j < len(tokens) and tokens[j] == "--":
+            j += 1
         return _is_dev_local_tokens(raw_tokens[j:], _depth=_depth + 1)
     if exe in _SHELL_NAMES:
         j = 1
@@ -283,17 +353,23 @@ def _is_dev_local_cmd(cmdline: str) -> bool:
     return _is_dev_local_tokens(_tokenize_raw(cmdline))
 
 
-def _dedup_parent_pids(procs: dict[int, tuple[int, str]], self_pid: int) -> int:
+def _dedup_parent_pids(
+    procs: dict[int, tuple[int, str | list[str]]],
+    self_pid: int,
+) -> int:
     """过滤 self_pid、匹配 dev_local.py 命令行，并按父子进程链计数叶节点。
 
     同一 shell 并发起多个 dev_local.py 子进程时，仅排除父 shell、保留每个子 worker
-    （返回实际并发数而非 1）；1 对 1 启动包装器（uv/env/nice/nohup/timeout/py）同样只计子进程。
+    （返回实际并发数而非 1）；1 对 1 启动包装器（uv/env/nice/nohup/timeout/py/sudo）
+    同样只计子进程。
     """
-    matched = {
-        pid: ppid
-        for pid, (ppid, cmd) in procs.items()
-        if pid != self_pid and _is_dev_local_cmd(cmd)
-    }
+    matched: dict[int, int] = {}
+    for pid, (ppid, cmd) in procs.items():
+        if pid == self_pid:
+            continue
+        is_match = _is_dev_local_tokens(cmd) if isinstance(cmd, list) else _is_dev_local_cmd(cmd)
+        if is_match:
+            matched[pid] = ppid
     matched_parents = {ppid for ppid in matched.values() if ppid in matched}
     return sum(1 for pid in matched if pid not in matched_parents)
 
@@ -304,7 +380,7 @@ def _count_from_proc(
 ) -> int:
     if self_pid is None:
         self_pid = os.getpid()
-    procs: dict[int, tuple[int, str]] = {}
+    procs: dict[int, tuple[int, str | list[str]]] = {}
     try:
         entries = list(proc_root.iterdir())
     except OSError:
@@ -329,10 +405,11 @@ def _count_from_proc(
             raw_cmd = (entry / "cmdline").read_bytes()
         except (FileNotFoundError, ProcessLookupError, PermissionError, OSError):
             continue
-        tokens = [tok.decode("utf-8", errors="replace") for tok in raw_cmd.split(b"\x00") if tok]
-        cmd = " ".join(tokens)
-        if cmd:
-            procs[pid] = (int(ppid_str), cmd)
+        tokens = [tok.decode("utf-8", errors="replace") for tok in raw_cmd.split(b"\x00")]
+        while tokens and not tokens[-1]:
+            tokens.pop()
+        if tokens:
+            procs[pid] = (int(ppid_str), tokens)
     return _dedup_parent_pids(procs, self_pid)
 
 
@@ -349,7 +426,7 @@ def _count_from_ps(self_pid: int | None = None) -> int:
         return 0
     if r.returncode != 0:
         return 0
-    procs: dict[int, tuple[int, str]] = {}
+    procs: dict[int, tuple[int, str | list[str]]] = {}
     for line in (r.stdout or "").splitlines():
         parts = line.strip().split(None, 3)
         if len(parts) < 4:
@@ -368,24 +445,71 @@ def _count_from_ps(self_pid: int | None = None) -> int:
 def running_dev_local() -> int:
     """当前有几个 dev_local 在跑。
 
-    Windows 走 PowerShell Win32_Process（父子两条取半并排除 powershell.exe 自己）；
-    POSIX 优先读 /proc（按父子 PID 链去重、跳过僵尸进程），无 /proc 时回退 ps。
+    Windows 走 PowerShell Win32_Process JSON 并按父子 PID 链去重（排除 powershell.exe）。
+    POSIX 优先读 /proc（保留 argv 边界并按父子 PID 去重、跳过僵尸），无 /proc 时回退 ps。
     """
     if sys.platform == "win32":
-        r = subprocess.run(
-            [
-                "powershell",
-                "-NoProfile",
-                "-Command",
-                "(Get-CimInstance Win32_Process | Where-Object { "
-                "$_.CommandLine -match 'dev_local\\.py' -and $_.Name -ne 'powershell.exe' "
-                "}).Count",
-            ],
-            capture_output=True,
-            text=True,
-        )
-        n = (r.stdout or "0").strip() or "0"
-        return ((int(n) + 1) // 2) if n.isdigit() else 0
+        try:
+            r = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-CimInstance Win32_Process | Where-Object { "
+                    "$_.CommandLine -like '*dev_local.py*' -and $_.Name -ne 'powershell.exe' "
+                    "} | Select-Object ProcessId,ParentProcessId,CommandLine | "
+                    "ConvertTo-Json -Compress",
+                ],
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+        except OSError:
+            return 0
+        if r.returncode != 0:
+            return 0
+        raw = (r.stdout or "").strip()
+        if not raw:
+            return 0
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return 0
+        if isinstance(data, dict):
+            items = [data]
+        elif isinstance(data, list):
+            items = data
+        else:
+            return 0
+        self_pid = os.getpid()
+        procs: dict[int, tuple[int, str | list[str]]] = {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            pid_v = item.get("ProcessId")
+            ppid_v = item.get("ParentProcessId")
+            cmd = item.get("CommandLine")
+            if not isinstance(cmd, str) or isinstance(pid_v, bool) or isinstance(ppid_v, bool):
+                continue
+            if isinstance(pid_v, int):
+                pid = pid_v
+            elif isinstance(pid_v, str) and pid_v.isdigit():
+                pid = int(pid_v)
+            else:
+                continue
+            if pid == self_pid:
+                continue
+            if isinstance(ppid_v, int):
+                ppid = ppid_v
+            elif isinstance(ppid_v, str) and ppid_v.isdigit():
+                ppid = int(ppid_v)
+            elif ppid_v is None:
+                ppid = 0
+            else:
+                continue
+            if _is_dev_local_cmd(cmd):
+                procs[pid] = (ppid, cmd)
+        return _dedup_parent_pids(procs, self_pid)
     proc_root = pathlib.Path("/proc")
     if proc_root.is_dir():
         return _count_from_proc(proc_root)

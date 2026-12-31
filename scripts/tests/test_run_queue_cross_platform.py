@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -122,22 +123,118 @@ def test_running_dev_local_ps_fallback_when_no_proc(monkeypatch):
 
 def test_running_dev_local_windows_branch(monkeypatch):
     monkeypatch.setattr(rq.sys, "platform", "win32")
+    self_pid = os.getpid()
+    seen = []
+
+    def fake_payload(payload):
+        def _run(cmd, **kw):
+            seen.append(cmd)
+            out = payload if isinstance(payload, str) else json.dumps(payload)
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        return _run
+
+    for bad in ("", "   \n", "null", "not-json"):
+        monkeypatch.setattr(rq.subprocess, "run", fake_payload(bad))
+        assert rq.running_dev_local() == 0
+
     monkeypatch.setattr(
         rq.subprocess,
         "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "6\n", ""),
-    )
-    assert rq.running_dev_local() == 3
-    monkeypatch.setattr(
-        rq.subprocess,
-        "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "1\n", ""),
+        fake_payload(
+            {
+                "ProcessId": 100,
+                "ParentProcessId": 10,
+                "CommandLine": '"C:\\Python312\\python.exe" scripts\\dev_local.py 1',
+            }
+        ),
     )
     assert rq.running_dev_local() == 1
+    assert seen and "ConvertTo-Json" in seen[0][3]
+    assert "powershell.exe" in seen[0][3]
+
     monkeypatch.setattr(
         rq.subprocess,
         "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "0\n", ""),
+        fake_payload(
+            [
+                {
+                    "ProcessId": 101,
+                    "ParentProcessId": 10,
+                    "CommandLine": "python.exe scripts/dev_local.py 1",
+                },
+                {
+                    "ProcessId": 102,
+                    "ParentProcessId": 10,
+                    "CommandLine": "python.exe scripts/dev_local.py 2",
+                },
+                {
+                    "ProcessId": 103,
+                    "ParentProcessId": 10,
+                    "CommandLine": "python.exe scripts/dev_local.py 3",
+                },
+            ]
+        ),
+    )
+    assert rq.running_dev_local() == 3
+
+    monkeypatch.setattr(
+        rq.subprocess,
+        "run",
+        fake_payload(
+            [
+                {
+                    "ProcessId": 201,
+                    "ParentProcessId": 10,
+                    "CommandLine": "venv\\Scripts\\python.exe scripts/dev_local.py 1",
+                },
+                {
+                    "ProcessId": 202,
+                    "ParentProcessId": 201,
+                    "CommandLine": "C:\\Python312\\python.exe scripts/dev_local.py 1",
+                },
+                {
+                    "ProcessId": 203,
+                    "ParentProcessId": 10,
+                    "CommandLine": "venv\\Scripts\\python.exe scripts/dev_local.py 2",
+                },
+                {
+                    "ProcessId": 204,
+                    "ParentProcessId": 203,
+                    "CommandLine": "C:\\Python312\\python.exe scripts/dev_local.py 2",
+                },
+                {
+                    "ProcessId": 205,
+                    "ParentProcessId": 10,
+                    "CommandLine": "venv\\Scripts\\python.exe scripts/dev_local.py 3",
+                },
+                {
+                    "ProcessId": 206,
+                    "ParentProcessId": 205,
+                    "CommandLine": "C:\\Python312\\python.exe scripts/dev_local.py 3",
+                },
+            ]
+        ),
+    )
+    assert rq.running_dev_local() == 3
+
+    monkeypatch.setattr(
+        rq.subprocess,
+        "run",
+        fake_payload(
+            [
+                {
+                    "ProcessId": 301,
+                    "ParentProcessId": 1,
+                    "CommandLine": 'bash -c "grep dev_local.py foo"',
+                },
+                {
+                    "ProcessId": self_pid,
+                    "ParentProcessId": 1,
+                    "CommandLine": "python.exe scripts/dev_local.py 9",
+                },
+            ]
+        ),
     )
     assert rq.running_dev_local() == 0
 
@@ -166,6 +263,16 @@ def test_dedup_counts_multiple_workers_under_one_shell_and_rejects_non_exec(tmp_
     assert rq._is_dev_local_cmd("uv run --with foo python3 scripts/dev_local.py 1") is True
     assert rq._is_dev_local_cmd("timeout 60 nice -n 5 nohup python3 scripts/dev_local.py 1") is True
     assert rq._is_dev_local_cmd('bash -lc "cd /repo && python3 scripts/dev_local.py 1"') is True
+    assert rq._is_dev_local_cmd(r'sh -c "echo \; python3 scripts/dev_local.py 1"') is False
+    assert rq._is_dev_local_cmd(r'sh -c "echo \\; python3 scripts/dev_local.py 1"') is True
+    assert rq._is_dev_local_cmd("py -W default scripts/dev_local.py 1") is True
+    assert rq._is_dev_local_cmd("py -3.12 -Wmodule scripts/dev_local.py 1") is True
+    assert rq._is_dev_local_cmd("py -3.12-arm64 scripts/dev_local.py 1") is True
+    assert rq._is_dev_local_cmd("py -3.12 -m pytest dev_local.py") is False
+    assert rq._is_dev_local_cmd('python3 "scripts/dev_local.py') is False
+    assert rq._is_dev_local_cmd("timeout 60 -- python3 scripts/dev_local.py 1") is True
+    assert rq._is_dev_local_cmd("sudo -u muso python3 scripts/dev_local.py 1") is True
+    assert rq._is_dev_local_cmd("exec -a worker python3 scripts/dev_local.py 1") is True
 
     _mk_proc(
         tmp_path,
@@ -187,6 +294,21 @@ def test_dedup_counts_multiple_workers_under_one_shell_and_rejects_non_exec(tmp_
     assert rq._count_from_proc(tmp_path, self_pid=self_pid) == 3
 
 
+def test_count_from_proc_preserves_space_in_path_tokens(tmp_path):
+    self_pid = os.getpid()
+    _mk_proc(tmp_path, 11, 1, "S", ["python3", "scripts/dev_local.py", "1"])
+    _mk_proc(
+        tmp_path,
+        12,
+        1,
+        "S",
+        ["/home/my user/venv/bin/python3", "/home/my user/scripts/dev_local.py", "2"],
+    )
+    _mk_proc(tmp_path, 13, 1, "S", ["python3", "-Wonce", "scripts/dev_local.py", "3"])
+    _mk_proc(tmp_path, 20, 1, "S", ["bash", "-c", "grep dev_local.py foo"], comm="bash")
+    assert rq._count_from_proc(tmp_path, self_pid=self_pid) == 3
+
+
 def test_note_handles_gbk_stdout_with_stop_emoji(tmp_path, monkeypatch):
     buf = io.BytesIO()
     wrapper = io.TextIOWrapper(buf, encoding="gbk", errors="strict")
@@ -196,6 +318,29 @@ def test_note_handles_gbk_stdout_with_stop_emoji(tmp_path, monkeypatch):
     wrapper.flush()
     assert "冷却" in buf.getvalue().decode("gbk")
     assert "⛔" in (tmp_path / "queue.log").read_text(encoding="utf-8")
+
+    dl_path = str(pathlib.Path(dl.__file__).resolve())
+    env = {**os.environ, "PYTHONIOENCODING": "gbk", "PYTHONDONTWRITEBYTECODE": "1"}
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import importlib.util; "
+                f"s=importlib.util.spec_from_file_location('dl', {dl_path!r}); "
+                "m=importlib.util.module_from_spec(s); s.loader.exec_module(m); "
+                "m.note('#1 \\u26a0 git fetch origin/main 失败')"
+            ),
+        ],
+        check=False,
+        capture_output=True,
+        env=env,
+    )
+    assert res.returncode == 0, res.stderr.decode("gbk", errors="replace")
+    decoded = res.stdout.decode("gbk", errors="strict")
+    assert "失败" in decoded
+    assert "git fetch origin/main" in decoded
 
 
 def _init_git_repo(repo: pathlib.Path) -> str:

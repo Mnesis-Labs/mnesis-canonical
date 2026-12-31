@@ -553,8 +553,23 @@ def default_branch() -> str:
     return "main"
 
 
+def _safe_print(text: str, *, file=None) -> None:
+    stream = sys.stdout if file is None else file
+    try:
+        print(text, file=stream, flush=True)
+    except (LookupError, UnicodeEncodeError):
+        enc = getattr(stream, "encoding", None) or "utf-8"
+        try:
+            safe = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        except LookupError:
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        if safe == text and enc.lower() not in ("ascii", "us-ascii"):
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        print(safe, file=stream, flush=True)
+
+
 def note(msg: str) -> None:
-    print(f"[{time.strftime('%m-%d %H:%M:%S')}] {msg}", flush=True)
+    _safe_print(f"[{time.strftime('%m-%d %H:%M:%S')}] {msg}")
 
 
 def sh(args: list[str], cwd=None, env=None, timeout: int = 3600,
