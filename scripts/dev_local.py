@@ -24,6 +24,7 @@ import datetime as dt
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -99,7 +100,20 @@ def resolve_gateway() -> tuple[str, str, str]:
     return url, key, f"settings.json（{_SETTINGS_JSON}）"
 
 
-WORKER_HOME = "D:/Github/_ops/claude-worker-home"
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
+
+
+def _default_ops_dir() -> pathlib.Path:
+    env = os.environ.get("MNESIS_OPS_DIR")
+    if env:
+        return pathlib.Path(env)
+    if sys.platform == "win32":
+        return pathlib.Path("D:/Github/_ops")
+    state_home = os.environ.get("XDG_STATE_HOME") or str(pathlib.Path.home() / ".local" / "state")
+    return pathlib.Path(state_home) / "mnesis"
+
+
+WORKER_HOME = os.environ.get("WORKER_HOME") or str(_default_ops_dir() / "claude-worker-home")
 # 2026-09-05 Muso 指示：开发/调研一律走 CLI，模型用 `auto`（网关侧自动路由）。
 # 上线前实测过，不是照抄配置：
 #   POST <gateway>/v1/messages {"model":"auto",...} → HTTP 200，
@@ -195,18 +209,49 @@ _QUOTA_MARKERS = (
     "HTTP 429",
     '"status":429',
 )
-_QUOTA_STATE_FILE = pathlib.Path("D:/Github/_ops/model_quota_cooldown.json")
+def _default_policy_file() -> pathlib.Path:
+    env = os.environ.get("MNESIS_WORKER_POLICY")
+    if env:
+        return pathlib.Path(env)
+    sibling = (
+        pathlib.Path(__file__).resolve().parents[1].parent
+        / "Parthenon"
+        / "cockpit"
+        / "data"
+        / "worker-policy.json"
+    )
+    if sibling.is_file() or sys.platform != "win32":
+        return sibling
+    return pathlib.Path("D:/Github/Parthenon/cockpit/data/worker-policy.json")
+
+
+_QUOTA_STATE_FILE = pathlib.Path(
+    os.environ.get("MNESIS_QUOTA_STATE") or str(_default_ops_dir() / "model_quota_cooldown.json")
+)
+_INITIAL_QUOTA_STATE_FILE = _QUOTA_STATE_FILE
 
 # worker-policy.json 默认路径；MNESIS_WORKER_POLICY 可覆盖（mac 等无此文件的
 # 机器走内置默认，回退行为见 scripts/tests/test_dev_local_policy.py）。
-_POLICY_FILE = pathlib.Path(
-    os.environ.get("MNESIS_WORKER_POLICY",
-                   "D:/Github/Parthenon/cockpit/data/worker-policy.json"))
+_POLICY_FILE = _default_policy_file()
+_INITIAL_POLICY_FILE = _POLICY_FILE
+
+
+def _quota_state_file() -> pathlib.Path:
+    if _QUOTA_STATE_FILE != _INITIAL_QUOTA_STATE_FILE:
+        return _QUOTA_STATE_FILE
+    env = os.environ.get("MNESIS_QUOTA_STATE")
+    return pathlib.Path(env) if env else _QUOTA_STATE_FILE
 
 
 def load_worker_policy(path: pathlib.Path | str | None = None) -> dict:
     """读 worker-policy.json；读不到返回 {}，由上层逐字段填默认。"""
-    p = pathlib.Path(path) if path is not None else _POLICY_FILE
+    if path is not None:
+        p = pathlib.Path(path)
+    elif _POLICY_FILE != _INITIAL_POLICY_FILE:
+        p = _POLICY_FILE
+    else:
+        env = os.environ.get("MNESIS_WORKER_POLICY")
+        p = pathlib.Path(env) if env else _POLICY_FILE
     try:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -275,15 +320,16 @@ def is_quota_exhausted(out: str) -> bool:
 
 def _load_quota_cooldowns() -> dict:
     try:
-        return json.loads(_QUOTA_STATE_FILE.read_text(encoding="utf-8"))
+        return json.loads(_quota_state_file().read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 —— 坏 JSON / 没文件都当「没在冷却」
         return {}
 
 
 def _save_quota_cooldowns(d: dict) -> None:
     try:
-        _QUOTA_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _QUOTA_STATE_FILE.write_text(json.dumps(d), encoding="utf-8")
+        qfile = _quota_state_file()
+        qfile.parent.mkdir(parents=True, exist_ok=True)
+        qfile.write_text(json.dumps(d), encoding="utf-8")
     except Exception:  # noqa: BLE001
         pass  # 状态文件是优化，不是关键路径
 
@@ -354,10 +400,21 @@ def pick_live_model(
 # 升级记录（#156，对齐 Parthenon cockpit/scripts/cline_run.py 的 escalate）
 # ═══════════════════════════════════════════════════════════════════════════
 TZ = dt.timezone(dt.timedelta(hours=8))  # 北京时间，与 cline_run 一致
-ESCALATION_DIR = pathlib.Path(
-    os.environ.get("MNESIS_ESCALATION_DIR")
-    or str((_POLICY.get("escalation") or {}).get("record_dir")
-           or "D:/Github/_ops/escalations"))
+
+
+def escalation_dir(policy: dict | None = None) -> pathlib.Path:
+    env = os.environ.get("MNESIS_ESCALATION_DIR")
+    if env:
+        return pathlib.Path(env)
+    pol = policy if policy is not None else load_worker_policy()
+    rd = ((pol or {}).get("escalation") or {}).get("record_dir")
+    if rd and (sys.platform == "win32" or not _WIN_DRIVE_RE.match(str(rd))):
+        return pathlib.Path(rd)
+    return _default_ops_dir() / "escalations"
+
+
+ESCALATION_DIR = escalation_dir(_POLICY)
+_INITIAL_ESCALATION_DIR = ESCALATION_DIR
 
 # 本仓的非零退出码 → 升级原因（#156；具体看 detail 字段）。
 # 7（跳过=卡已关）故意不在表里：跳过不是失败，不写升级记录 —— 否则每次双派
@@ -423,7 +480,12 @@ def escalate(
     resolved=false、to、hint。派单 root（Claude Desktop, Opus 5.5）按
     failures_24h_for_task 聚合升级；record_dir 由测试注入临时目录。
     """
-    esc_dir = pathlib.Path(record_dir) if record_dir is not None else ESCALATION_DIR
+    if record_dir is not None:
+        esc_dir = pathlib.Path(record_dir)
+    elif ESCALATION_DIR != _INITIAL_ESCALATION_DIR:
+        esc_dir = pathlib.Path(ESCALATION_DIR)
+    else:
+        esc_dir = escalation_dir()
     ts = at or now()
     esc_dir.mkdir(parents=True, exist_ok=True)
     recent = _count_recent_failures(task, esc_dir, ts)
@@ -491,8 +553,23 @@ def default_branch() -> str:
     return "main"
 
 
+def _safe_print(text: str, *, file=None) -> None:
+    stream = sys.stdout if file is None else file
+    try:
+        print(text, file=stream, flush=True)
+    except (LookupError, UnicodeEncodeError):
+        enc = getattr(stream, "encoding", None) or "utf-8"
+        try:
+            safe = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        except LookupError:
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        if safe == text and enc.lower() not in ("ascii", "us-ascii"):
+            safe = text.encode("ascii", errors="replace").decode("ascii")
+        print(safe, file=stream, flush=True)
+
+
 def note(msg: str) -> None:
-    print(f"[{time.strftime('%m-%d %H:%M:%S')}] {msg}", flush=True)
+    _safe_print(f"[{time.strftime('%m-%d %H:%M:%S')}] {msg}")
 
 
 def sh(args: list[str], cwd=None, env=None, timeout: int = 3600,
@@ -527,7 +604,7 @@ def gateway_env(model: str) -> dict:
         "ANTHROPIC_DEFAULT_OPUS_MODEL": model,
         # 补丁二：隔离 CLI 登录态。否则 OAuth 优先于 env token，静默烧订阅额度
         # 且模型不是你以为的那个。
-        "CLAUDE_CONFIG_DIR": WORKER_HOME,
+        "CLAUDE_CONFIG_DIR": os.environ.get("WORKER_HOME") or WORKER_HOME,
         # 补丁三：绕过本机代理，否则 UnsupportedProxyProtocol 会伪装成「网关故障」。
         # ⚠️ 必须只取**主机名**。旧写法 `url.split("://")[-1].split(":")[0]` 假设
         # 网关是 `http://IP:PORT` 这种无路径形态；2026-09-07 凭据源改成
@@ -667,6 +744,30 @@ DONE / BLOCKED / PARTIAL
 """
 
 
+def _is_live_worktree(wt: pathlib.Path) -> bool:
+    """判断 wt 是否为独立注册的 git worktree（而非父仓内的空壳目录）。"""
+    if not wt.is_dir() or not (wt / ".git").exists():
+        return False
+    r = sh(["git", "rev-parse", "--show-toplevel"], cwd=wt)
+    top = (r.stdout or "").strip()
+    if r.returncode != 0 or not top:
+        return False
+    return pathlib.Path(top).resolve() == wt.resolve()
+
+
+def _changed_files(wt: pathlib.Path, base_sha: str) -> list[str]:
+    """返回未提交改动 + 相对 base_sha 已提交改动的文件列表（去重保序）。"""
+    items: list[str] = []
+    st = sh(["git", "status", "--porcelain"], cwd=wt)
+    if st.returncode == 0:
+        items.extend(ln.rstrip("\r\n") for ln in (st.stdout or "").splitlines() if ln.strip())
+    if base_sha:
+        df = sh(["git", "diff", "--name-only", f"{base_sha}..HEAD"], cwd=wt)
+        if df.returncode == 0:
+            items.extend(ln.strip() for ln in (df.stdout or "").splitlines() if ln.strip())
+    return list(dict.fromkeys(items))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("issue", type=int)
@@ -682,7 +783,9 @@ def main() -> int:
     args = ap.parse_args()
 
     n = args.issue
-    out_dir = pathlib.Path("D:/Github/_ops/canonical-dev")
+    out_dir = pathlib.Path(
+        os.environ.get("MNESIS_DEV_OUT_DIR") or str(_default_ops_dir() / "canonical-dev")
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     result_file = out_dir / f"i{n}.result.json"
 
@@ -767,19 +870,30 @@ def main() -> int:
     # 一个文件都没有，验收阶段才报「找不到 Unity 工程目录」—— 而那时工人已经
     # 白跑了一整轮。**「目录在」不等于「worktree 在」。**
     #
-    # 判据改成问 git：`git rev-parse --git-dir` 在真 worktree 里才成功。
-    is_live = wt.is_dir() and sh(["git", "rev-parse", "--git-dir"], cwd=wt).returncode == 0
+    # 判据改成问 git 且确认顶层目录就是 wt 本身（防止父仓内空壳目录绕过 worktree 隔离）。
+    is_live = _is_live_worktree(wt)
     if wt.is_dir() and not is_live:
         note(f"#{n} 发现空壳目录（git 已不认它），删掉重建：{wt}")
         shutil.rmtree(wt, ignore_errors=True)
     if not is_live:
-        base = f"origin/{default_branch()}"
+        base = (os.environ.get("MNESIS_BASE_REF") or "").strip() or f"origin/{default_branch()}"
+        if base.startswith("origin/"):
+            fr = sh(["git", "fetch", "origin", base.split("/", 1)[1]], cwd=REPO_ROOT)
+            if fr.returncode != 0:
+                tail_err = (fr.stderr or "").strip()[-200:]
+                note(
+                    f"#{n} ⚠ git fetch {base} 失败（rc={fr.returncode}），"
+                    f"沿用本地引用：{tail_err}"
+                )
         sh(["git", "worktree", "prune"], cwd=REPO_ROOT)   # 清掉陈旧登记再建
         sh(["git", "worktree", "add", "-B", branch, str(wt), base],
            cwd=REPO_ROOT, check=True)
         note(f"#{n} worktree 建好：{wt}")
     else:
         note(f"#{n} 复用已有 worktree（断点续跑）")
+
+    base_r = sh(["git", "rev-parse", "HEAD"], cwd=wt)
+    base_sha = (base_r.stdout or "").strip() if base_r.returncode == 0 else ""
 
     comments = fetch_comments(n)
     if comments:
@@ -868,8 +982,8 @@ def main() -> int:
             return 9
 
         attempt += 1
-        diff = sh(["git", "status", "--porcelain"], cwd=wt).stdout.strip()
-        if not diff:
+        changed = _changed_files(wt, base_sha)
+        if not changed:
             note(f"#{n} 本次尝试零产出（rc={rc}，model={active_model}）")
             if attempt == args.max_attempts:
                 write_result(ok=False, stage="develop", rc=rc, transport_retries=transport_retries,
@@ -895,7 +1009,7 @@ def main() -> int:
                      model_used=active_model, model_fallback_from=model_fallback_from,
                      worktree=str(wt), branch=branch, timed_out=timed_out,
                      acceptance_passed=acc_ok, has_partial_work=True,
-                     changed=diff.splitlines(), tail=out[-6000:],
+                     changed=changed, tail=out[-6000:],
                      acceptance_fail=fail if not acc_ok else "")
         if timed_out:
             note(f"#{n} **工人超时被杀**（rc=124，跑了 {args.timeout}s 上限）—— "
@@ -916,16 +1030,16 @@ def main() -> int:
     # changed=[] / branch=null，而 worktree 里躺着 243 行真产出 —— 看 result 的人
     # 会以为工人什么都没做出来，把可用的半成品当垃圾丢掉。
     # 「跑不完」与「没产出」是两件事，别在记账上把它们合并。
-    leftover = sh(["git", "status", "--porcelain"], cwd=wt).stdout.strip()
+    leftover = _changed_files(wt, base_sha)
     write_result(ok=False, stage="develop", error="尝试用尽", branch=branch,
                  worktree=str(wt), transport_retries=transport_retries,
-                 changed=leftover.splitlines() if leftover else [],
+                 changed=leftover,
                  has_partial_work=bool(leftover))
     if leftover:
-        note(f"#{n} 尝试用尽，但 worktree 里有 {len(leftover.splitlines())} 个改动文件 —— "
+        note(f"#{n} 尝试用尽，但 worktree 里有 {len(leftover)} 个改动文件 —— "
              f"是半成品不是零产出，先去 {wt} 看一眼再决定丢不丢")
     esc(6, f"尝试用尽（{args.max_attempts} 轮）—— worktree {wt}，改动文件 "
-           f"{len(leftover.splitlines()) if leftover else 0} 个"
+           f"{len(leftover)} 个"
            + ("（半成品，先看一眼再决定丢不丢）" if leftover else ""))
     return 6
 
