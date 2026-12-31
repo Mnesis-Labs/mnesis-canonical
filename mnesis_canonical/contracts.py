@@ -238,6 +238,11 @@ def _is_non_bool_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _check_strict_int(value: Any, path: str, errors: list[str]) -> None:
+    if isinstance(value, float):
+        errors.append(f"{path}: {value!r} must be an integer (float is not allowed)")
+
+
 def _is_finite_number(value: object) -> bool:
     return (
         isinstance(value, (int, float))
@@ -272,7 +277,13 @@ def _matches_json_type(value: Any, expected: str) -> bool:
     if expected == "null":
         return value is None
     if expected == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int):
+            return True
+        if isinstance(value, float):
+            return math.isfinite(value) and value.is_integer()
+        return False
     if expected == "number":
         return isinstance(value, (int, float)) and not isinstance(value, bool)
     return True
@@ -337,25 +348,23 @@ def _validate_schema_node(
             errors.append(f"{_json_path(path)}: {value!r} does not match {pattern!r}")
 
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        finite = math.isfinite(float(value))
-        if finite:
-            if "minimum" in schema and value < schema["minimum"]:
-                errors.append(
-                    f"{_json_path(path)}: {value} is less than the minimum of {schema['minimum']}"
-                )
-            if "maximum" in schema and value > schema["maximum"]:
-                errors.append(
-                    f"{_json_path(path)}: {value} is greater than "
-                    f"the maximum of {schema['maximum']}"
-                )
-            if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
-                errors.append(
-                    f"{_json_path(path)}: {value} must be > {schema['exclusiveMinimum']}"
-                )
-            if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
-                errors.append(
-                    f"{_json_path(path)}: {value} must be < {schema['exclusiveMaximum']}"
-                )
+        if "minimum" in schema and value < schema["minimum"]:
+            errors.append(
+                f"{_json_path(path)}: {value} is less than the minimum of {schema['minimum']}"
+            )
+        if "maximum" in schema and value > schema["maximum"]:
+            errors.append(
+                f"{_json_path(path)}: {value} is greater than "
+                f"the maximum of {schema['maximum']}"
+            )
+        if "exclusiveMinimum" in schema and value <= schema["exclusiveMinimum"]:
+            errors.append(
+                f"{_json_path(path)}: {value} must be > {schema['exclusiveMinimum']}"
+            )
+        if "exclusiveMaximum" in schema and value >= schema["exclusiveMaximum"]:
+            errors.append(
+                f"{_json_path(path)}: {value} must be < {schema['exclusiveMaximum']}"
+            )
 
     if isinstance(value, dict):
         for req_key in schema.get("required", ()):
@@ -548,9 +557,37 @@ def _local_authority_error(authority: str) -> str | None:
     return f"local_authority {authority!r} must be loopback or RFC1918 LAN IP"
 
 
+def _is_bad_rpc_path(req_path: str) -> bool:
+    def _check_candidate(candidate: str) -> bool:
+        if (
+            not candidate.startswith("/")
+            or candidate.startswith("//")
+            or "://" in candidate
+            or "\\" in candidate
+        ):
+            return True
+        path_part = candidate.split("#", 1)[0].split("?", 1)[0]
+        return any(seg in ("..", ".") for seg in re.split(r"[;/]", path_part))
+
+    if _check_candidate(req_path):
+        return True
+    candidate = req_path
+    for _ in range(8):
+        next_candidate = unquote(candidate)
+        if _check_candidate(next_candidate):
+            return True
+        if next_candidate == candidate:
+            return False
+        candidate = next_candidate
+    return unquote(candidate) != candidate
+
+
 def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     _scalar_errors(obj, [], errors)
+
+    _check_strict_int(obj.get("seq"), "seq", errors)
+    _check_strict_int(obj.get("ts_ns"), "ts_ns", errors)
 
     msg_type = obj.get("type")
     payload = obj.get("payload")
@@ -558,12 +595,15 @@ def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
         return errors
 
     if msg_type == "manifest_sync":
+        _check_strict_int(payload.get("manifest_version"), "payload.manifest_version", errors)
+        _check_strict_int(payload.get("generated_at_ns"), "payload.generated_at_ns", errors)
         devices = payload.get("devices")
         if isinstance(devices, list):
             seen_ids: set[str] = set()
             for idx, entry in enumerate(devices):
                 if not isinstance(entry, dict):
                     continue
+                _check_strict_int(entry.get("port"), f"payload.devices[{idx}].port", errors)
                 dev_id = entry.get("device_id")
                 if isinstance(dev_id, str):
                     if dev_id in seen_ids:
@@ -578,40 +618,43 @@ def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
                         errors.append(f"payload.devices[{idx}].local_authority: {err}")
 
     elif msg_type == "rpc_req":
+        _check_strict_int(payload.get("timeout_ms"), "payload.timeout_ms", errors)
         req_path = payload.get("path")
-        if isinstance(req_path, str):
-            bad_path = (
-                not req_path.startswith("/")
-                or req_path.startswith("//")
-                or "://" in req_path
-                or "\\" in req_path
-                or ".." in req_path.split("/")
+        if isinstance(req_path, str) and _is_bad_rpc_path(req_path):
+            errors.append(
+                f"payload.path: {req_path!r} must be a relative path starting with '/' "
+                "without '//', '://', '\\\\', or '.'/'..' traversal segments"
             )
-            if not bad_path:
-                decoded = req_path
-                for _ in range(2):
-                    decoded = unquote(decoded)
-                    if (
-                        decoded.startswith("//")
-                        or "://" in decoded
-                        or "\\" in decoded
-                        or ".." in decoded.split("/")
-                    ):
-                        bad_path = True
-                        break
-            if bad_path:
-                errors.append(
-                    f"payload.path: {req_path!r} must be a relative path starting with '/' "
-                    "without '//', '://', '\\\\', or '..' traversal segments"
-                )
+
+    elif msg_type == "rpc_resp":
+        _check_strict_int(payload.get("status"), "payload.status", errors)
 
     elif msg_type == "telemetry_batch":
+        _check_strict_int(payload.get("dropped_count"), "payload.dropped_count", errors)
         wal_first = payload.get("wal_first_seq")
         wal_last = payload.get("wal_last_seq")
-        if _is_non_bool_int(wal_first) and _is_non_bool_int(wal_last) and wal_first > wal_last:
+        _check_strict_int(wal_first, "payload.wal_first_seq", errors)
+        _check_strict_int(wal_last, "payload.wal_last_seq", errors)
+        if (
+            _is_finite_number(wal_first)
+            and _is_finite_number(wal_last)
+            and float(wal_first) > float(wal_last)
+        ):
             errors.append(
                 f"payload.wal_last_seq: {wal_last} must be >= wal_first_seq ({wal_first})"
             )
+        records = payload.get("records")
+        if isinstance(records, list):
+            for idx, rec in enumerate(records):
+                if isinstance(rec, dict):
+                    _check_strict_int(
+                        rec.get("recorded_at_ns"),
+                        f"payload.records[{idx}].recorded_at_ns",
+                        errors,
+                    )
+
+    elif msg_type == "estop_broadcast":
+        _check_strict_int(payload.get("issued_at_ns"), "payload.issued_at_ns", errors)
 
     elif msg_type == "canary_rollback":
         phase = payload.get("phase")
@@ -680,13 +723,20 @@ def _c15_semantic_errors(
 
     created = obj.get("created_at_ns")
     expires = obj.get("expires_at_ns")
-    if _is_non_bool_int(created) and _is_non_bool_int(expires) and expires <= created:
+    _check_strict_int(created, "created_at_ns", errors)
+    _check_strict_int(expires, "expires_at_ns", errors)
+    if (
+        _is_finite_number(created)
+        and _is_finite_number(expires)
+        and float(expires) <= float(created)
+    ):
         errors.append(
             f"expires_at_ns: {expires} must be strictly greater than created_at_ns ({created})"
         )
 
     sig = obj.get("signature")
     if isinstance(sig, dict):
+        _check_strict_int(sig.get("signed_at_ns"), "signature.signed_at_ns", errors)
         signed_at = sig.get("signed_at")
         if isinstance(signed_at, str):
             why = _rfc3339_calendar_error(signed_at)
@@ -707,21 +757,40 @@ def _c15_semantic_errors(
         errors.append("authorizes_motion: mode 'dry_run' cannot set authorizes_motion=true")
 
     plan_station = obj.get("target_station")
-    plan_station_norm = plan_station.lower() if isinstance(plan_station, str) else ""
+    plan_station_stripped = ""
+    if isinstance(plan_station, str):
+        plan_station_stripped = plan_station.strip()
+        if plan_station != plan_station_stripped:
+            errors.append(
+                f"target_station: {plan_station!r} must not have leading or trailing whitespace"
+            )
+    plan_station_norm = plan_station_stripped.lower()
 
     steps = obj.get("steps")
     if isinstance(steps, list):
         interlocked_stations: set[str] = set()
+        any_interlock_seen = False
         for idx, step in enumerate(steps):
             if not isinstance(step, dict):
                 continue
+            if "max_iterations" in step:
+                _check_strict_int(step["max_iterations"], f"steps[{idx}].max_iterations", errors)
+
             node_type = step.get("node_type")
             skill_id = step.get("skill_id")
             raw_station = step.get("target_station")
+            raw_station_stripped = ""
+            if isinstance(raw_station, str):
+                raw_station_stripped = raw_station.strip()
+                if raw_station != raw_station_stripped:
+                    errors.append(
+                        f"steps[{idx}].target_station: {raw_station!r} must not have "
+                        "leading or trailing whitespace"
+                    )
             effective_station = (
-                raw_station
-                if isinstance(raw_station, str) and raw_station
-                else (plan_station if isinstance(plan_station, str) and plan_station else None)
+                raw_station_stripped
+                if raw_station_stripped
+                else (plan_station_stripped if plan_station_stripped else None)
             )
             station_norm = (
                 effective_station.lower()
@@ -730,22 +799,27 @@ def _c15_semantic_errors(
             )
 
             if node_type == "equipment_interlock" or skill_id == "equipment_interlock":
+                any_interlock_seen = True
                 if station_norm:
                     interlocked_stations.add(station_norm)
 
-            needs_interlock = (
+            interlock_flag = step.get("interlock_required") is True
+            needs_interlock = interlock_flag or (
                 station_norm in C15_CONTROLLED_STATIONS
-                and (
-                    node_type == "manip_grasp"
-                    or skill_id == "pick-and-place"
-                    or step.get("interlock_required") is True
-                )
+                and (node_type == "manip_grasp" or skill_id == "pick-and-place")
             )
-            if needs_interlock and station_norm not in interlocked_stations:
-                errors.append(
-                    f"steps[{idx}]: controlled station {effective_station!r} grasp/pick-and-place "
-                    "requires a preceding equipment_interlock step for that station"
-                )
+            if needs_interlock:
+                if station_norm and station_norm not in interlocked_stations:
+                    errors.append(
+                        f"steps[{idx}]: controlled station {effective_station!r} "
+                        "grasp/pick-and-place or interlock_required=true step "
+                        "requires a preceding equipment_interlock step for that station"
+                    )
+                elif not station_norm and not any_interlock_seen:
+                    errors.append(
+                        f"steps[{idx}]: step with interlock_required=true "
+                        "requires a preceding equipment_interlock step"
+                    )
 
             if node_type == "loop":
                 has_step_iters = "max_iterations" in step
@@ -775,19 +849,38 @@ def _c15_semantic_errors(
                             f"integer in 1..{C15_MAX_LOOP_ITERATIONS}"
                         )
 
+    safety_bounds = obj.get("safety_bounds")
+    if isinstance(safety_bounds, dict):
+        _check_strict_int(
+            safety_bounds.get("cmd_timeout_ms"), "safety_bounds.cmd_timeout_ms", errors
+        )
+
     crn_gate = obj.get("crn_gate")
-    if isinstance(crn_gate, dict) and obj.get("authorizes_motion") is True:
+    if isinstance(crn_gate, dict):
+        episodes = crn_gate.get("episodes")
         vetoes = crn_gate.get("vetoes")
-        safe_pass = crn_gate.get("safe_pass")
-        gate_passed = crn_gate.get("gate_passed")
-        if (
-            (_is_non_bool_int(vetoes) and vetoes > 0)
-            or (_is_finite_number(safe_pass) and float(safe_pass) < 1.0)
-            or gate_passed is False
-        ):
-            errors.append(
-                "authorizes_motion: cannot authorize motion when crn_gate failed or has vetoes"
-            )
+        _check_strict_int(episodes, "crn_gate.episodes", errors)
+        _check_strict_int(vetoes, "crn_gate.vetoes", errors)
+        if obj.get("authorizes_motion") is True:
+            safe_pass = crn_gate.get("safe_pass")
+            gate_passed = crn_gate.get("gate_passed")
+            if (
+                (_is_finite_number(vetoes) and float(vetoes) > 0)
+                or (_is_finite_number(safe_pass) and float(safe_pass) < 1.0)
+                or gate_passed is False
+            ):
+                errors.append(
+                    "authorizes_motion: cannot authorize motion when crn_gate failed "
+                    "or has vetoes"
+                )
+
+    flow_validation = obj.get("flow_validation")
+    if isinstance(flow_validation, dict):
+        _check_strict_int(
+            flow_validation.get("max_loop_iterations"),
+            "flow_validation.max_loop_iterations",
+            errors,
+        )
 
     return errors
 
@@ -834,6 +927,43 @@ def _callback_url_error(url: str) -> str | None:
     return None
 
 
+def _check_c16_rsi_bundle_ints(
+    bundle: dict[str, Any], prefix: str, errors: list[str]
+) -> None:
+    snap = bundle.get("run_snapshot")
+    if isinstance(snap, dict):
+        _check_strict_int(snap.get("seq_no"), f"{prefix}run_snapshot.seq_no", errors)
+        rel = snap.get("reliability")
+        if isinstance(rel, dict):
+            _check_strict_int(
+                rel.get("watchdog_stall_20s_count"),
+                f"{prefix}run_snapshot.reliability.watchdog_stall_20s_count",
+                errors,
+            )
+            _check_strict_int(
+                rel.get("auto_recover_count"),
+                f"{prefix}run_snapshot.reliability.auto_recover_count",
+                errors,
+            )
+    media = bundle.get("media_attachments")
+    if isinstance(media, list):
+        for idx, item in enumerate(media):
+            if isinstance(item, dict):
+                _check_strict_int(
+                    item.get("size_bytes"), f"{prefix}media_attachments[{idx}].size_bytes", errors
+                )
+    seed = bundle.get("sim_counterfactual_seed")
+    if isinstance(seed, dict):
+        _check_strict_int(
+            seed.get("crn_episodes"), f"{prefix}sim_counterfactual_seed.crn_episodes", errors
+        )
+        gate = seed.get("gate")
+        if isinstance(gate, dict):
+            _check_strict_int(
+                gate.get("vetoes_max"), f"{prefix}sim_counterfactual_seed.gate.vetoes_max", errors
+            )
+
+
 def _c16_semantic_errors(obj: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     _scalar_errors(obj, [], errors)
@@ -851,6 +981,7 @@ def _c16_semantic_errors(obj: dict[str, Any]) -> list[str]:
 
     # Branch 2: partner_webhook_event
     if "event" in obj:
+        _check_strict_int(obj.get("ts_ns"), "ts_ns", errors)
         occurred_at = obj.get("occurred_at")
         if isinstance(occurred_at, str):
             why = _rfc3339_calendar_error(occurred_at)
@@ -883,15 +1014,19 @@ def _c16_semantic_errors(obj: dict[str, Any]) -> list[str]:
                     "task_state: recovery_required cannot report completed or SUCCEEDED task_state"
                 )
         embedded = obj.get("rsi_case_bundle")
-        if isinstance(embedded, dict) and isinstance(embedded.get("created_cst"), str):
-            why = _cst_calendar_error(embedded["created_cst"])
-            if why is not None:
-                errors.append(
-                    f"rsi_case_bundle.created_cst: {embedded['created_cst']!r} is invalid ({why})"
-                )
+        if isinstance(embedded, dict):
+            _check_c16_rsi_bundle_ints(embedded, "rsi_case_bundle.", errors)
+            if isinstance(embedded.get("created_cst"), str):
+                why = _cst_calendar_error(embedded["created_cst"])
+                if why is not None:
+                    errors.append(
+                        f"rsi_case_bundle.created_cst: {embedded['created_cst']!r} "
+                        f"is invalid ({why})"
+                    )
 
     # Branch 3: standalone r1_rsi_case_bundle_v1
     if obj.get("schema") == "r1_rsi_case_bundle_v1":
+        _check_c16_rsi_bundle_ints(obj, "", errors)
         created_cst = obj.get("created_cst")
         if isinstance(created_cst, str):
             why = _cst_calendar_error(created_cst)
@@ -939,6 +1074,8 @@ def sign_mnesis_webhook_payload(
     secret_bytes = _to_bytes(secret)
     if not secret_bytes:
         raise ValueError("secret must not be empty")
+    if isinstance(timestamp, bool):
+        raise ValueError("timestamp must be an int, not bool")
     ts = int(time.time()) if timestamp is None else int(timestamp)
     body_bytes = _to_bytes(body)
     signed_payload = f"{ts}.".encode() + body_bytes

@@ -594,6 +594,15 @@ def test_c14_manifest_sync_accepts_site_local_authorities(good_authority: str):
         "/r1/.%2e/secret",
         "/r1/%2E%2E/secret",
         "/r1/%252e%252e/secret",
+        "/r1/..?foo=1",
+        "/r1/%2e%2e?foo=1",
+        "/r1/%2e%2e#frag",
+        "/r1/..;jsessionid=1/secret",
+        "/r1/foo;../secret",
+        "/r1/%25252e%25252e/secret",
+        "/r1/./status",
+        "/r1/.?foo=1",
+        "/r1/%25" + ("25" * 9) + "2e%25" + ("25" * 9) + "2e/secret",
     ],
 )
 def test_c14_rpc_req_rejects_ssrf_or_traversal_path(bad_path: str):
@@ -608,6 +617,53 @@ def test_c14_rpc_req_rejects_ssrf_or_traversal_path(bad_path: str):
     )
     errors = validate_edge_tunnel_envelope(env)
     assert any("payload.path" in e for e in errors), errors
+
+
+@pytest.mark.parametrize(
+    "good_path",
+    [
+        "/r1/status",
+        "/r1/..hidden",
+        "/r1/a..b/status",
+        "/r1/.well-known/healthz",
+        "/r1/status?msg=100%25",
+    ],
+)
+def test_c14_rpc_req_accepts_safe_paths(good_path: str):
+    env = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "req-1",
+            "device_id": "r1d_orin",
+            "method": "GET",
+            "path": good_path,
+        },
+    )
+    assert validate_edge_tunnel_envelope(env) == []
+
+
+@pytest.mark.parametrize(
+    "delimiter_traversal_path",
+    [
+        "/r1/..?foo=1",
+        "/r1/%2e%2e?foo=1",
+        "/r1/%2e%2e#frag",
+        "/r1/..;jsessionid=1/secret",
+    ],
+)
+def test_c14_rpc_req_json_schema_rejects_delimiter_traversals(delimiter_traversal_path: str):
+    env = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "req-1",
+            "device_id": "r1d_orin",
+            "method": "GET",
+            "path": delimiter_traversal_path,
+        },
+    )
+    schema = mc_contracts._load_schema_cached(C14_SCHEMA_FILENAME)
+    assert mc_contracts._jsonschema_errors(env, C14_SCHEMA_FILENAME, "test")
+    assert mc_contracts._pure_stdlib_schema_errors(env, schema)
 
 
 def test_c14_telemetry_batch_rejects_inverted_wal_sequence():
@@ -792,6 +848,68 @@ def test_c15_interlock_is_per_station_and_respects_plan_target_station():
         },
     )
     assert validate_skill_plan(plan_level) == []
+
+
+def test_c15_interlock_required_outside_controlled_stations_and_whitespace_station():
+    # Explicit interlock_required=True on non-controlled station "a2" must require interlock
+    a2_plan = _make_valid_c15_plan(mode="sim")
+    a2_plan["steps"] = [
+        {
+            "step_id": "s1",
+            "skill_id": "custom_actuate",
+            "safety_class": "rt_guarded",
+            "target_station": "a2",
+            "interlock_required": True,
+            "params": {},
+        }
+    ]
+    a2_errors = validate_skill_plan(a2_plan)
+    assert any("equipment_interlock" in e for e in a2_errors), a2_errors
+
+    # Preceding equipment_interlock for "a2" satisfies interlock_required=True on "a2"
+    a2_plan["steps"].insert(
+        0,
+        {
+            "step_id": "s0",
+            "skill_id": "equipment_interlock",
+            "node_type": "equipment_interlock",
+            "safety_class": "rt_guarded",
+            "target_station": "a2",
+            "params": {},
+        },
+    )
+    assert validate_skill_plan(a2_plan) == []
+
+    # Whitespace-padded controlled station " c2 " must not bypass interlock or pass clean
+    ws_step_plan = _make_valid_c15_plan(mode="sim")
+    ws_step_plan["steps"] = [
+        {
+            "step_id": "s1",
+            "skill_id": "pick-and-place",
+            "node_type": "manip_grasp",
+            "safety_class": "sim_gated",
+            "target_station": " c2 ",
+            "params": {},
+        }
+    ]
+    ws_step_errors = validate_skill_plan(ws_step_plan)
+    assert any("whitespace" in e for e in ws_step_errors), ws_step_errors
+    assert any("equipment_interlock" in e for e in ws_step_errors), ws_step_errors
+
+    ws_plan_level = _make_valid_c15_plan(mode="sim")
+    ws_plan_level["target_station"] = " c2 "
+    ws_plan_level["steps"] = [
+        {
+            "step_id": "s1",
+            "skill_id": "pick-and-place",
+            "node_type": "manip_grasp",
+            "safety_class": "sim_gated",
+            "params": {},
+        }
+    ]
+    ws_plan_errors = validate_skill_plan(ws_plan_level)
+    assert any("target_station" in e and "whitespace" in e for e in ws_plan_errors), ws_plan_errors
+    assert any("equipment_interlock" in e for e in ws_plan_errors), ws_plan_errors
 
 
 def test_c15_dry_run_forbids_authorizes_motion():
@@ -1126,6 +1244,12 @@ def test_c16_x_mnesis_signature_sign_and_verify():
     assert not verify_mnesis_signature_header(body, f"t=²,v1={'a' * 64}", secret)
     assert not verify_mnesis_signature_header(body, f"t={'9' * 5000},v1={'a' * 64}", secret)
 
+    # Bool timestamp must be rejected explicitly
+    with pytest.raises(ValueError, match="timestamp must be an int, not bool"):
+        sign_mnesis_webhook_payload(body, secret, timestamp=True)
+    with pytest.raises(ValueError, match="timestamp must be an int, not bool"):
+        sign_mnesis_webhook_payload(body, secret, timestamp=False)
+
 
 def test_pure_stdlib_validate_works_without_jsonschema():
     """All three validate_* functions must work via pure stdlib when jsonschema is absent."""
@@ -1260,6 +1384,102 @@ def test_jsonschema_and_pure_stdlib_agree_on_hardened_schema_rules(monkeypatch):
     assert validate_edge_tunnel_envelope(c14_path_bad)
     assert validate_skill_plan(c15_dry_bad)
     assert validate_partner_task_webhook(c16_completed_bad)
+
+
+def test_whole_number_float_parity_and_semantic_strictness(monkeypatch):
+    """Whole-number floats must have 0 schema divergence AND fail strict int semantic checks."""
+    c14_seq_float = _make_c14_envelope(
+        "hello",
+        {
+            "agent_id": "edge-1",
+            "edge_role": "standalone",
+            "software_version": "0.6.1",
+            "orin_connected": False,
+        },
+    )
+    c14_seq_float["seq"] = 1.0
+
+    c14_wal_float = _make_c14_envelope(
+        "telemetry_batch",
+        {
+            "batch_id": "batch-float-wal",
+            "offline_buffered": True,
+            "wal_first_seq": 10.0,
+            "wal_last_seq": 5.0,
+            "records": [
+                {
+                    "record_kind": "heartbeat",
+                    "recorded_at_ns": 1.0,
+                    "data": {"ok": True},
+                }
+            ],
+        },
+    )
+
+    c15_ts_float = _make_valid_c15_plan(mode="sim")
+    c15_ts_float["created_at_ns"] = 200.0
+    c15_ts_float["expires_at_ns"] = 100.0
+
+    c15_veto_float = _make_valid_c15_plan(mode="sim")
+    c15_veto_float["authorizes_motion"] = True
+    c15_veto_float["crn_gate"] = {
+        "receipt_id": "rcpt_float",
+        "episodes": 200.0,
+        "safe_pass": 1.0,
+        "vetoes": 1.0,
+        "gate_passed": True,
+    }
+
+    c15_bounds_float = _make_valid_c15_plan(mode="sim")
+    c15_bounds_float["safety_bounds"]["cmd_timeout_ms"] = 100.0
+
+    c16_ts_float = {
+        "event": "task_completed",
+        "run_id": "run-float",
+        "task": "r1_a2_c2_1",
+        "task_state": "completed",
+        "ts_ns": 1.0,
+    }
+
+    c16_bundle_float = _make_valid_rsi_bundle()
+    c16_bundle_float["run_snapshot"]["seq_no"] = 34.0
+
+    # 1) Pure JSON Schema structural parity: Draft202012Validator and _pure_stdlib_schema_errors
+    #    must agree (both accept valid-range whole-number floats per Draft 2020-12)
+    schema_parity_cases = [
+        (C14_SCHEMA_FILENAME, c14_seq_float),
+        (C14_SCHEMA_FILENAME, c14_wal_float),
+        (C15_SCHEMA_FILENAME, c15_ts_float),
+        (C15_SCHEMA_FILENAME, c15_veto_float),
+        (C15_SCHEMA_FILENAME, c15_bounds_float),
+        (C16_SCHEMA_FILENAME, c16_ts_float),
+        (C16_SCHEMA_FILENAME, c16_bundle_float),
+    ]
+    for schema_fn, payload in schema_parity_cases:
+        schema = mc_contracts._load_schema_cached(schema_fn)
+        js_errs = mc_contracts._jsonschema_errors(payload, schema_fn, "test")
+        stdlib_errs = mc_contracts._pure_stdlib_schema_errors(payload, schema)
+        assert bool(js_errs) == bool(stdlib_errs), (schema_fn, js_errs, stdlib_errs)
+
+    # 2) Public validate_* must reject ALL whole-number floats on integer fields both WITH
+    #    and WITHOUT jsonschema installed
+    public_cases = [
+        (validate_edge_tunnel_envelope, c14_seq_float, "seq"),
+        (validate_edge_tunnel_envelope, c14_wal_float, "wal_last_seq"),
+        (validate_skill_plan, c15_ts_float, "expires_at_ns"),
+        (validate_skill_plan, c15_veto_float, "crn_gate.vetoes"),
+        (validate_skill_plan, c15_bounds_float, "safety_bounds.cmd_timeout_ms"),
+        (validate_partner_task_webhook, c16_ts_float, "ts_ns"),
+        (validate_partner_task_webhook, c16_bundle_float, "run_snapshot.seq_no"),
+    ]
+    for validator, payload, expected_substr in public_cases:
+        errs_with_js = validator(payload)
+        assert any(expected_substr in e for e in errs_with_js), errs_with_js
+
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    for validator, payload, expected_substr in public_cases:
+        errs_no_js = validator(payload)
+        assert any(expected_substr in e for e in errs_no_js), errs_no_js
 
 
 @pytest.mark.slow
