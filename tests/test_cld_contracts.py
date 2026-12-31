@@ -678,6 +678,104 @@ def test_c14_rpc_req_json_schema_rejects_delimiter_traversals(delimiter_traversa
     assert mc_contracts._pure_stdlib_schema_errors(env, schema)
 
 
+@pytest.mark.parametrize(
+    "traversal_path",
+    [
+        "/../admin",
+        "/%2e%2e/admin",
+        "/..",
+        "/..?",
+        "/..#x",
+        "/..;x",
+        "/%2e%2e",
+        "/%2e./admin",
+        "/.%2e/admin",
+        "/./admin",
+        "/api/./admin",
+        "/%2e/admin",
+        "/api/%2e/admin",
+        "/api;../admin",
+        "/;../admin",
+        "/api/v1/a;../b",
+        "/api/../../admin",
+        "/api/../admin",
+        "/api/v1/..%2fadmin",
+        "/api/v1/..%5cadmin",
+        "/.",
+        "/%2e",
+        "/api%3b../admin",
+        "/api%3B../admin",
+        "/%3b./admin",
+    ],
+)
+def test_c14_rpc_req_rejects_root_and_delim_traversals_all_validators(
+    traversal_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from jsonschema import Draft202012Validator
+
+    env = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "req-1",
+            "device_id": "r1d_orin",
+            "method": "GET",
+            "path": traversal_path,
+        },
+    )
+    schema = load_c14_schema()
+
+    raw_errors = list(Draft202012Validator(schema).iter_errors(env))
+    assert any(list(e.path) == ["payload", "path"] for e in raw_errors), raw_errors
+
+    public_js_errors = validate_edge_tunnel_envelope(env)
+    assert any("payload.path" in e for e in public_js_errors), public_js_errors
+
+    assert mc_contracts._pure_stdlib_schema_errors(env, schema)
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    public_stdlib_errors = validate_edge_tunnel_envelope(env)
+    assert any("payload.path" in e for e in public_stdlib_errors), public_stdlib_errors
+
+
+@pytest.mark.parametrize(
+    "safe_path",
+    [
+        "/api/v1/status",
+        "/api/v1/devices/a..b",
+        "/r1/..hidden",
+        "/r1/.well-known/healthz",
+        "/",
+        "/api/v1/status?msg=100%25",
+        "/a/b.c",
+        "/a/.hidden",
+        "/api/v1/status?a=b",
+        "/api/v1/status;v=1",
+    ],
+)
+def test_c14_rpc_req_accepts_safe_paths_all_validators(
+    safe_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from jsonschema import Draft202012Validator
+
+    env = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "req-1",
+            "device_id": "r1d_orin",
+            "method": "GET",
+            "path": safe_path,
+        },
+    )
+    schema = load_c14_schema()
+
+    assert list(Draft202012Validator(schema).iter_errors(env)) == []
+    assert validate_edge_tunnel_envelope(env) == []
+
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    assert validate_edge_tunnel_envelope(env) == []
+
+
 def test_c14_telemetry_batch_rejects_inverted_wal_sequence():
     env = _make_c14_envelope(
         "telemetry_batch",
