@@ -20,6 +20,22 @@
 - schema 随 wheel 分发；`contracts/contracts.lock` 以仓库相对路径钉住其 SHA256。`contracts_check` 的生成和校验均覆盖包内 `contracts/*.schema.json`；既有四项锁值保持不变。
 - 本次一致候选不实施 #168 零相机策略，不声明消费者已安装本包或端到端 MR/SIM 验收。
 
+## C14 云边 WSS mTLS 隧道信令包络（`CLD-CAN-1`）
+
+- Draft 2020-12 Schema：`contracts/c14-edge-tunnel-envelope.schema.json`（包内同步镜像 `mnesis_canonical/contracts/c14-edge-tunnel-envelope.schema.json`）；参考实现：`mnesis_canonical/contracts.py`（`validate_edge_tunnel_envelope`、`load_c14_schema`）。
+- 所有消息强制携带 `tenant_id`、`site_id`、`seq`（非 bool 非负整数）、`ts_ns`（非 bool 纳秒整数）、`type`、`payload`，支持 7 类隧道消息：`hello`、`manifest_sync`（携带 `SiteDeviceManifest`，强制零 SSRF `local_authority`：仅环回/RFC1918 私网或本地域名，禁公网与云元数据地址）、`rpc_req`（相对路径禁 `://` 与 `..`）、`rpc_resp`、`telemetry_batch`、`estop_broadcast`（`priority: "L0"`、`latch: true`、`hold_on_end: true`，`scope: "device"` 必填 `device_id`）、`canary_rollback`（`sla_limit_s <= 30.0`，`phase: "ack"` 必填 `elapsed_s`、`within_sla_30s`、`ack_token`）。
+
+## C15 签名技能计划 `skill_plan_v1`（`CLD-CAN-2`）
+
+- Draft 2020-12 Schema：`contracts/c15-skill-plan-v1.schema.json`（包内同步镜像 `mnesis_canonical/contracts/c15-skill-plan-v1.schema.json`）；参考实现：`mnesis_canonical/contracts.py`（`validate_skill_plan`、`compute_canonical_payload_sha256`、`load_c15_schema`）。
+- Cloud Skill Hub 签发给 Daedalus / Eidolon 的 `Ed25519` 签名执行计划：强制携带 `crn_receipt_sha256`、`requires_human_approval`、`human_approved`、`authorizes_motion`、`steps[]`、`safety_bounds`（`cmd_timeout_ms <= 150`、`hold_on_end: true`、`right_wrist_pitch_min_rad >= -0.20`）。
+- 跨字段安全不变量：`mode == "hardware"` 强制 64 位小写 hex `crn_receipt_sha256` 且 `requires_human_approval: true`；待审批（`requires_human_approval: true` 且 `human_approved: false`）禁止 `authorizes_motion: true`；受控工位（`c2`/`station_c2`/`titrator`/`lc_msms`/`icp_ms`/`q_tof`）抓取前必须有前置 `equipment_interlock`；`hardware` 下 `crn_gate` 强制 `episodes >= 200`、`safe_pass == 1.0`、`vetoes == 0`、`gate_passed == true`；`loop` 迭代上限 `<= 20`。
+
+## C16 北向合作伙伴任务与 `X-Mnesis-Signature` 异步回调（`CLD-CAN-2`）
+
+- Draft 2020-12 Schema：`contracts/c16-partner-task-webhook-v1.schema.json`（包内同步镜像 `mnesis_canonical/contracts/c16-partner-task-webhook-v1.schema.json`）；参考实现：`mnesis_canonical/contracts.py`（`validate_partner_task_webhook`、`sign_mnesis_webhook_payload`、`verify_mnesis_signature_header`、`load_c16_schema`）。
+- `oneOf` 覆盖三类互不歧义的载荷：① `partner_task_submit`（`POST /api/v1/tasks` UUID `idempotency_key` + INESA R1 v2.0 + iPad v2 演示流，严格校验 `http(s)://` `callback_url`）；② `partner_webhook_event`（`c2_placed_rod_ready`、`task_completed`、`recovery_required` 及 INESA v2 `task_failed`/`task_aborted`/`c2_lift_raised_trigger_pickup`，支持可选内嵌 `rsi_case_bundle`）；③ `r1_rsi_case_bundle_v1`（完整保留 11 项必填顶层字段与 `additionalProperties: false` 向后兼容）。
+
 > **规则**：任何跨仓接口，先在这里登记/改版本，再改代码；两侧仓库各自持有钉死该契约的测试。改契约的 PR 必须在描述里链接两侧测试。本文件由 Tech Lead（Claude Code）守门。
 > 仓库：**Iris**=手机采集 · **Eidolon**=Quest VR 前端 · **Daedalus**=机器人执行/训练 · **Ambrosia**=数据平台/控制台 · **canonical**=本仓（数据标准）。
 
@@ -33,6 +49,9 @@
 | C5 | **MJCF 仿真资产**（机器人/场景模型单一事实源） | **草案 TBD** | Daedalus（`simulation/mujoco/` = 物理事实源） | Ambrosia（网页 MuJoCo-WASM 查看器只做展示/回放） | 待建（资产版本号 + 校验和） |
 | C12 | **双端语义契约 PS0**（`ObservationLabel` / `scene_graph` + 三个 8442 WS 消息 `semantic_label` / `scene_graph` / `colocalization`；`class_id` 取值域 = `taxonomies/object_class_v1.json`） | v1 · **vNext 草案 v1.1**（2026-09-02，`colocalization` 登记头显生产者 + `source` 判别 + `quality.method`，additive，见下「C12 vNext 草案 v1.1」；**未生效**） | canonical（`SPEC.md` §Dual-endpoint semantic perception + `mnesis_canonical/semantic.schema.json`） | Daedalus（融合，ADR-004）·Eidolon（头显消费；**v1.1 草案起兼 `colocalization` 上行生产者**） | canonical `tests/test_semantic.py` + `examples/semantic/` golden · Daedalus PS1/PS2a/PS3 · Eidolon PS2b（`Tests/EditMode/ColocalizationSolverTests.cs` / `ColocalizationSessionTests.cs` / `ColocalizationDriftTests.cs`） |
 | C13 | **objects.jsonl 侧信道**（frames_dir 旁路文件，非 episode `sidecars[]`：`header` + 逐帧 `object` 观测；核心是 `pose_dof` 诚实字段——单视角 2D 框+深度只观测得到位置，`pose_dof:3` ⟺ `quat_wxyz:null`，禁止用占位四元数假装 6-DoF；`quat_wxyz` 为 `[w,x,y,z]` 标量在前，与本仓 C12 `pose.q` 标量在后刻意不同——两个生产方各自的既有约定，如实记录分歧而非悄悄改历史；`class_id` 开放词表，暂不对齐 `taxonomies/object_class_v1.json`） | v1 | canonical（`SPEC.md` §objects.jsonl side channel + `mnesis_canonical/objects_jsonl.schema.json`） | Daedalus（`scene/object_track.py` 生产者）·Ambrosia（`real2sim/augment.py` S32 消费，在途） | canonical `tests/test_objects_jsonl.py` · Daedalus `tests/scene/test_object_track.py`（Parthenon#764 / Daedalus#443；**frozen (slim-1, #163)**：不再从包顶层导出，schema 文件不变） |
+| C14 | **云边 WSS mTLS 隧道信令包络**（`hello`/`manifest_sync`/`rpc_req`/`rpc_resp`/`telemetry_batch`/`estop_broadcast`/`canary_rollback`；强制 `tenant_id`/`site_id`/`seq`/`ts_ns`；零 SSRF `SiteDeviceManifest`；G7 `<30s` 回滚） | v1.0 | canonical（`contracts/c14-edge-tunnel-envelope.schema.json` + `mnesis_canonical/contracts.py`） | Ambrosia（`cloud_relay` / `transport_router`）·Daedalus（`mnesis-edge-agent`） | canonical `tests/test_cld_contracts.py` · Ambrosia / Daedalus `CLD-AMB-2` / `CLD-DAE-3` |
+| C15 | **签名技能计划 `skill_plan_v1`**（Cloud Skill Hub `Ed25519` 签名、`crn_receipt_sha256`、`requires_human_approval`、受控工位前置互锁、`cmd_timeout_ms<=150`） | v1.0 | canonical（`contracts/c15-skill-plan-v1.schema.json` + `mnesis_canonical/contracts.py`） | Ambrosia（`skill_hub` / `ai_gateway`）·Daedalus（Skill Executor）·Eidolon（`robotics_skill_registry`） | canonical `tests/test_cld_contracts.py` · Ambrosia / Daedalus / Eidolon `CLD-AMB-4` / `CLD-EID-3` |
+| C16 | **北向合作伙伴任务与 `X-Mnesis-Signature` Webhook**（`POST /api/v1/tasks`、`c2_placed_rod_ready`/`task_completed`/`recovery_required`、向后兼容 `r1_rsi_case_bundle_v1` 与 INESA v2） | v1.0 | canonical（`contracts/c16-partner-task-webhook-v1.schema.json` + `mnesis_canonical/contracts.py`） | Ambrosia（`partner_api`）·INESA（R1 Gateway / iPad v2 / RSI Bundle） | canonical `tests/test_cld_contracts.py` · Ambrosia / INESA `CLD-AMB-3` / `CLD-INE-3` |
 
 ## 消费方怎么装 / 升 `mnesis-canonical`（装法唯一真值）
 

@@ -1,0 +1,546 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Mnesis-Labs/mnesis-canonical/blob/main/contracts/c15-skill-plan-v1.schema.json",
+  "title": "Mnesis Cloud Skill Hub Signed Skill Plan v1 (C15)",
+  "description": "Draft 2020-12 schema for Ed25519-signed skill_plan_v1 plans issued by Cloud Skill Hub (mnesis-ai-gateway / app/skill_hub.py) and executed by Mnesis-Daedalus and Mnesis-Eidolon. Enforces crn_receipt_sha256, requires_human_approval, human_approved/authorizes_motion safety gating, controlled-station interlocks, and hardware safety bounds. Authority: CONTRACTS.md C15 (CLD-CAN-2).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "plan_id",
+    "tenant_id",
+    "site_id",
+    "embodiment_id",
+    "mode",
+    "goal",
+    "created_at_ns",
+    "expires_at_ns",
+    "signature",
+    "crn_receipt_sha256",
+    "requires_human_approval",
+    "human_approved",
+    "authorizes_motion",
+    "steps",
+    "safety_bounds"
+  ],
+  "properties": {
+    "schema": {
+      "description": "Fixed contract version identifier (\"skill_plan_v1\").",
+      "type": "string",
+      "const": "skill_plan_v1"
+    },
+    "plan_id": {
+      "description": "Unique identifier for this generated skill plan.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tenant_id": {
+      "description": "Tenant identifier owning the target site and skill execution.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "site_id": {
+      "description": "Physical site identifier where the plan may be executed.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9._:-]+$"
+    },
+    "embodiment_id": {
+      "description": "Registered canonical embodiment identifier (e.g., \"unitree_r1_a7_d\", \"so_arm101\").",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "mode": {
+      "description": "Execution mode: dry_run (no motion), sim (MuJoCo verification), or hardware (physical robot actuation).",
+      "type": "string",
+      "enum": ["dry_run", "sim", "hardware"]
+    },
+    "goal": {
+      "description": "Natural-language or structured mission goal for this plan.",
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at_ns": {
+      "description": "Plan creation Unix timestamp in integer nanoseconds (>= 0).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "expires_at_ns": {
+      "description": "Plan expiration Unix timestamp in integer nanoseconds (must be strictly greater than created_at_ns).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "signature": {
+      "description": "Ed25519 signature envelope issued by Mnesis Cloud Skill Hub over the canonical JSON payload (excluding `signature`).",
+      "$ref": "#/$defs/ed25519_signature"
+    },
+    "crn_receipt_sha256": {
+      "description": "Lowercase 64-hex SHA-256 digest of the paired CRN Gauntlet verification receipt, or null in dry_run/sim before gating. Mandatory non-null 64-hex in hardware mode.",
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "requires_human_approval": {
+      "description": "Whether human operator approval is mandatory before motion authorization (must be true for hardware mode or any human_gated step).",
+      "type": "boolean"
+    },
+    "human_approved": {
+      "description": "Whether an authorized operator has explicitly approved execution of this plan.",
+      "type": "boolean"
+    },
+    "authorizes_motion": {
+      "description": "Whether this plan authorizes physical/simulated actuator motion (must be false when requires_human_approval is true and human_approved is false).",
+      "type": "boolean"
+    },
+    "steps": {
+      "description": "Ordered sequence of skill steps/DAG nodes comprising the plan.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/skill_step" }
+    },
+    "safety_bounds": {
+      "description": "Hard physical and control safety bounds enforced by Daedalus Skill Executor.",
+      "$ref": "#/$defs/safety_bounds"
+    },
+    "crn_gate": {
+      "description": "Optional summary of the paired Common Random Numbers (CRN) MuJoCo gauntlet verification gate.",
+      "$ref": "#/$defs/crn_gate"
+    },
+    "flow_validation": {
+      "description": "Optional server-side validate_flow() audit result confirming interlocks, loop bounds, and mutex zones.",
+      "$ref": "#/$defs/flow_validation"
+    },
+    "mutex_zones": {
+      "description": "Optional list of physical workspace mutex zones traversed by this plan.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["zone_b_handoff", "zone_c2_titrator", "zone_north_aisle"]
+      }
+    },
+    "target_station": {
+      "description": "Optional primary source/target workstation identifier (e.g., \"a2\", \"c2\"), or null.",
+      "type": ["string", "null"]
+    },
+    "dest_station": {
+      "description": "Optional destination workstation identifier, or null.",
+      "type": ["string", "null"]
+    },
+    "target_object": {
+      "description": "Optional target manipulation object identifier, or null.",
+      "type": ["string", "null"]
+    },
+    "waypoints_robot_frame": {
+      "description": "Optional 3D waypoints transformed via calibrated extrinsics into robot base frame [x, y, z] in meters (never raw pixel coordinates).",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "items": { "type": "number" }
+      }
+    },
+    "joint_keyframes": {
+      "description": "Optional time-parameterized joint trajectory keyframes.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/joint_keyframe" }
+    },
+    "min_clearance_m": {
+      "description": "Optional predicted minimum obstacle clearance across the planned trajectory in meters.",
+      "type": "number",
+      "minimum": 0
+    },
+    "predicted_duration_s": {
+      "description": "Optional predicted plan execution duration in seconds.",
+      "type": "number",
+      "minimum": 0
+    },
+    "risk_level": {
+      "description": "Optional risk classification for operator review and UI gating.",
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "source_backend": {
+      "description": "Optional planner backend that synthesized the skill plan.",
+      "type": "string",
+      "enum": [
+        "cloud_skill_hub",
+        "gemini_robotics_er",
+        "gemini_2_5",
+        "local_spatial_planner"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "mode": { "const": "hardware" } },
+        "required": ["mode"]
+      },
+      "then": {
+        "properties": {
+          "requires_human_approval": { "const": true },
+          "crn_receipt_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "requires_human_approval": { "const": true },
+          "human_approved": { "const": false }
+        },
+        "required": ["requires_human_approval", "human_approved"]
+      },
+      "then": {
+        "properties": {
+          "authorizes_motion": { "const": false }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "steps": {
+            "contains": {
+              "type": "object",
+              "properties": { "safety_class": { "const": "human_gated" } },
+              "required": ["safety_class"]
+            }
+          }
+        },
+        "required": ["steps"]
+      },
+      "then": {
+        "properties": {
+          "requires_human_approval": { "const": true }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "mode": { "const": "hardware" } },
+        "required": ["mode", "crn_gate"]
+      },
+      "then": {
+        "properties": {
+          "crn_gate": {
+            "type": "object",
+            "properties": {
+              "episodes": { "minimum": 200 },
+              "safe_pass": { "const": 1.0 },
+              "vetoes": { "const": 0 },
+              "gate_passed": { "const": true }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "ed25519_signature": {
+      "type": "object",
+      "description": "Ed25519 cryptographic provenance metadata over the canonical JSON serialization of the plan excluding `signature`.",
+      "additionalProperties": false,
+      "required": ["alg", "key_id", "signed_at", "canonical_payload_sha256", "sig"],
+      "properties": {
+        "alg": {
+          "description": "Signature algorithm identifier; must be \"Ed25519\".",
+          "type": "string",
+          "const": "Ed25519"
+        },
+        "key_id": {
+          "description": "Signing key identifier registered in Cloud Skill Hub public key set.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "signed_at": {
+          "description": "RFC 3339 timestamp with explicit offset (`Z` or `+hh:mm`) when the plan was signed.",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+        },
+        "signed_at_ns": {
+          "description": "Optional signing timestamp in Unix integer nanoseconds.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "canonical_payload_sha256": {
+          "description": "Lowercase 64-hex SHA-256 of canonical JSON (sort_keys=True, separators=(',', ':'), UTF-8) excluding `signature`.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sig": {
+          "description": "Base64, base64url, or hex encoded Ed25519 signature bytes.",
+          "type": "string",
+          "minLength": 64,
+          "pattern": "^[A-Za-z0-9+/=_-]+$"
+        }
+      }
+    },
+    "skill_step": {
+      "type": "object",
+      "description": "One skill invocation or DAG execution node within a C15 skill plan.",
+      "additionalProperties": false,
+      "required": ["step_id", "skill_id", "safety_class", "params"],
+      "properties": {
+        "step_id": {
+          "description": "Unique step identifier within this plan.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "skill_id": {
+          "description": "Registered skill identifier (e.g., from ROBOTICS_SKILLS or equipment_interlock).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "safety_class": {
+          "description": "Safety classification governing pre-execution gating for this step.",
+          "type": "string",
+          "enum": [
+            "read_only",
+            "sim_gated",
+            "rt_guarded",
+            "human_gated",
+            "verification_gate",
+            "sim_only"
+          ]
+        },
+        "params": {
+          "description": "Structured parameters passed to the skill executor for this step.",
+          "type": "object",
+          "additionalProperties": true
+        },
+        "node_type": {
+          "description": "Optional orchestration flow node classification.",
+          "type": "string",
+          "enum": [
+            "start",
+            "nav",
+            "voice",
+            "motion",
+            "vision_wait",
+            "manip_grasp",
+            "equipment_interlock",
+            "follow",
+            "condition",
+            "loop",
+            "parallel"
+          ]
+        },
+        "compute_tier": {
+          "description": "Optional compute tier executing this skill step.",
+          "type": "string",
+          "enum": ["quest_edge", "ubuntu_hub", "cloud_gemini", "orin_rt"]
+        },
+        "target_station": {
+          "description": "Optional target physical workstation identifier (controlled stations require a preceding equipment_interlock).",
+          "type": "string",
+          "minLength": 1
+        },
+        "target_pose": {
+          "description": "Optional SE(3) target pose in robot frame: translation `t` [x,y,z] m and quaternion `q` [x,y,z,w] scalar-last.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["t", "q"],
+          "properties": {
+            "t": {
+              "description": "3D translation [x, y, z] in meters.",
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "items": { "type": "number" }
+            },
+            "q": {
+              "description": "Unit quaternion [x, y, z, w] scalar-last per C1/C12 convention.",
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": { "type": "number" }
+            }
+          }
+        },
+        "interlock_required": {
+          "description": "Optional flag indicating this step requires an equipment interlock precondition.",
+          "type": "boolean"
+        },
+        "mutex_zone": {
+          "description": "Optional physical workspace mutex zone reserved during this step.",
+          "type": "string",
+          "enum": ["zone_b_handoff", "zone_c2_titrator", "zone_north_aisle"]
+        },
+        "max_iterations": {
+          "description": "Optional bounded loop iteration ceiling (must be >= 1 and <= 20).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "timeout_s": {
+          "description": "Optional step execution timeout in seconds (> 0).",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "summary": {
+          "description": "Optional human-readable summary of this step.",
+          "type": "string"
+        }
+      }
+    },
+    "safety_bounds": {
+      "type": "object",
+      "description": "Hard control and kinematic safety limits enforced at runtime.",
+      "additionalProperties": false,
+      "required": [
+        "cmd_timeout_ms",
+        "hold_on_end",
+        "min_clearance_m",
+        "right_wrist_pitch_min_rad"
+      ],
+      "properties": {
+        "cmd_timeout_ms": {
+          "description": "Maximum command deadman timeout in milliseconds (must be 1..150 ms).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 150
+        },
+        "hold_on_end": {
+          "description": "Must be true: actuators hold current pose on command completion or timeout.",
+          "type": "boolean",
+          "const": true
+        },
+        "min_clearance_m": {
+          "description": "Minimum allowed obstacle clearance in meters (>= 0).",
+          "type": "number",
+          "minimum": 0
+        },
+        "right_wrist_pitch_min_rad": {
+          "description": "Minimum allowed right wrist pitch angle in radians (must be >= -0.20 rad).",
+          "type": "number",
+          "minimum": -0.20
+        },
+        "a2_column_min_mm": {
+          "description": "Optional A2 column minimum height bound in millimeters (>= 626.0 mm).",
+          "type": "number",
+          "minimum": 626.0
+        },
+        "c2_slide_min_mm": {
+          "description": "Optional C2 slide minimum height bound in millimeters (>= 740.5 mm).",
+          "type": "number",
+          "minimum": 740.5
+        },
+        "tag51_clearance_min_mm": {
+          "description": "Optional Tag 51 minimum clearance bound in millimeters (>= 90.0 mm).",
+          "type": "number",
+          "minimum": 90.0
+        },
+        "max_linear_speed_mps": {
+          "description": "Optional maximum linear chassis/end-effector speed in m/s (> 0 and <= 1.5).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1.5
+        },
+        "max_angular_speed_degps": {
+          "description": "Optional maximum angular speed in deg/s (> 0 and <= 90.0).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 90.0
+        }
+      }
+    },
+    "crn_gate": {
+      "type": "object",
+      "description": "CRN Gauntlet verification gate metrics paired with `crn_receipt_sha256`.",
+      "additionalProperties": false,
+      "required": ["receipt_id", "episodes", "safe_pass", "vetoes", "gate_passed"],
+      "properties": {
+        "receipt_id": {
+          "description": "Unique CRN Gauntlet receipt identifier.",
+          "type": "string",
+          "minLength": 1
+        },
+        "episodes": {
+          "description": "Number of paired CRN evaluation episodes executed (hardware mode requires >= 200).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "safe_pass": {
+          "description": "Fraction of safe passing episodes in [0.0, 1.0] (hardware mode requires 1.0).",
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "vetoes": {
+          "description": "Count of safety vetoes observed during evaluation (hardware mode requires 0).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "gate_passed": {
+          "description": "Whether the CRN Gauntlet gate passed all thresholds (hardware mode requires true).",
+          "type": "boolean"
+        },
+        "env_id": {
+          "description": "Optional MuJoCo simulation environment identifier.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "flow_validation": {
+      "type": "object",
+      "description": "Server-side validate_flow() audit record for orchestration DAGs.",
+      "additionalProperties": false,
+      "required": ["validate_flow_ok", "interlock_checked"],
+      "properties": {
+        "validate_flow_ok": {
+          "description": "True if validate_flow() accepted the step sequence without safety violations.",
+          "type": "boolean"
+        },
+        "interlock_checked": {
+          "description": "True if controlled station equipment_interlock ordering was verified.",
+          "type": "boolean"
+        },
+        "max_loop_iterations": {
+          "description": "Optional maximum loop bound observed in the flow (must be 1..20).",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "mutex_zones": {
+          "description": "Optional list of mutex zones checked during flow validation.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["zone_b_handoff", "zone_c2_titrator", "zone_north_aisle"]
+          }
+        }
+      }
+    },
+    "joint_keyframe": {
+      "type": "object",
+      "description": "Single time-stamped joint configuration keyframe.",
+      "additionalProperties": false,
+      "required": ["t_s", "joints"],
+      "properties": {
+        "t_s": {
+          "description": "Relative trajectory time offset in seconds (>= 0).",
+          "type": "number",
+          "minimum": 0
+        },
+        "joints": {
+          "description": "Joint target map (joint_name -> rad) or ordered joint vector matching embodiment.",
+          "type": ["object", "array"]
+        }
+      }
+    }
+  }
+}

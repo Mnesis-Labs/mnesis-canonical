@@ -1,0 +1,956 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Mnesis-Labs/mnesis-canonical/blob/main/contracts/c16-partner-task-webhook-v1.schema.json",
+  "title": "Mnesis Partner Task & X-Mnesis-Signature Webhook v1 (C16)",
+  "description": "Draft 2020-12 schema for northbound partner task submission (POST /api/v1/tasks), X-Mnesis-Signature signed async webhook callbacks (c2_placed_rod_ready, task_completed, recovery_required, plus INESA v2 task_failed, task_aborted, c2_lift_raised_trigger_pickup), and full backward compatibility with r1_rsi_case_bundle_v1. Authority: CONTRACTS.md C16 (CLD-CAN-2).",
+  "type": "object",
+  "oneOf": [
+    { "$ref": "#/$defs/partner_task_submit" },
+    { "$ref": "#/$defs/partner_webhook_event" },
+    { "$ref": "#/$defs/r1_rsi_case_bundle_v1" }
+  ],
+  "$defs": {
+    "partner_task_submit": {
+      "type": "object",
+      "description": "Partner task submission payload supporting northbound POST /api/v1/tasks, INESA R1 v2.0 /r1/* endpoints, and INESA iPad v2 demo flows.",
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            { "required": ["id"] },
+            { "required": ["request_id"] }
+          ]
+        },
+        {
+          "anyOf": [
+            { "required": ["task"] },
+            { "required": ["flow_id"] }
+          ]
+        }
+      ],
+      "properties": {
+        "id": {
+          "description": "INESA R1 v2.0 RFC 4122 UUID task/run identifier.",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "request_id": {
+          "description": "Partner/iPad v2 idempotent request identifier (1..128 characters; RFC 4122 UUID recommended).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "idempotency_key": {
+          "description": "Optional RFC 4122 UUID matching the HTTP Idempotency-Key header for northbound /api/v1/tasks deduplication.",
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "task": {
+          "description": "INESA R1 v2.0 task identifier.",
+          "type": "string",
+          "enum": [
+            "r1_a2_c2_1",
+            "r1_a2_c2_2",
+            "r1_a2_c2_full",
+            "r1_a2_c2_auto",
+            "r1_a2_c2_loop",
+            "r1_return_a2",
+            "r1_reset",
+            "r1_a2_c2_reset",
+            "r1_reset_a2",
+            "r1_reset_previous",
+            "r1_reset_in_place",
+            "r1_reset_c2"
+          ]
+        },
+        "flow_id": {
+          "description": "INESA iPad v2 demo flow identifier.",
+          "type": "string",
+          "enum": ["instrument_demo_01", "pour_demo_01"]
+        },
+        "tenant_id": {
+          "description": "Optional tenant identifier resolved from M2M bearer token or partner registration.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        },
+        "site_id": {
+          "description": "Optional target site identifier.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]+$"
+        },
+        "device_id": {
+          "description": "Optional target workstation or robot device identifier (e.g., \"instrument-01\").",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "confirmed": {
+          "description": "Explicit physical execution confirmation flag (required true for R1 physical tasks).",
+          "type": "boolean"
+        },
+        "callback_url": {
+          "description": "Optional HTTP/HTTPS webhook callback URL (1..512 chars, no whitespace or control characters), or null.",
+          "type": ["string", "null"],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^https?://[^\\s\\x00-\\x1f\\x7f]+$"
+        },
+        "auto_reset_on_failure": {
+          "description": "Optional automatic reset policy on task failure (boolean, null, or target string).",
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "null" },
+            {
+              "type": "string",
+              "enum": ["auto", "initial", "a2", "previous_station"]
+            }
+          ]
+        },
+        "test_duration_s": {
+          "description": "Optional simulated/instrument hold duration in seconds (0.05..600.0).",
+          "type": "number",
+          "minimum": 0.05,
+          "maximum": 600.0
+        },
+        "ensure_top_on_start": {
+          "description": "Optional flag ensuring C2 lift is raised to top before mission start.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "Optional reset target location.",
+          "type": "string",
+          "enum": ["auto", "initial", "a2", "previous_station", "c2", "in_place"]
+        },
+        "force_abort": {
+          "description": "Optional flag requesting forced abort of active motion before reset.",
+          "type": "boolean"
+        },
+        "clear_rod_state": {
+          "description": "Optional flag clearing latched C2 rod placement state on reset, or null.",
+          "type": ["boolean", "null"]
+        },
+        "bench_motion": {
+          "description": "Optional iPad simulator flag enabling bench motion simulation.",
+          "type": "boolean"
+        },
+        "mode": {
+          "description": "Optional execution mode override.",
+          "type": "string",
+          "enum": ["live", "sim", "dry_run"]
+        },
+        "params": {
+          "description": "Optional extensible partner task parameters map.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "partner_webhook_event": {
+      "type": "object",
+      "description": "Async partner webhook payload signed via X-Mnesis-Signature HMAC-SHA256, backward-compatible with INESA R1 v2.0 and iPad v2 callbacks.",
+      "additionalProperties": false,
+      "required": ["event", "run_id", "task", "task_state"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "event": { "const": "c2_placed_rod_ready" } },
+            "required": ["event"]
+          },
+          "then": {
+            "required": ["c2_placed", "c2_coaxial_ok", "rod_ready", "rod_state"],
+            "properties": {
+              "c2_placed": { "const": true },
+              "c2_coaxial_ok": { "const": true },
+              "rod_ready": { "const": true },
+              "rod_state": { "const": "ready_to_lower" }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "event": { "const": "task_completed" } },
+            "required": ["event"]
+          },
+          "then": {
+            "properties": {
+              "task_state": { "enum": ["completed", "SUCCEEDED"] }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "event": { "const": "recovery_required" } },
+            "required": ["event"]
+          },
+          "then": {
+            "required": ["recovery_required"],
+            "properties": {
+              "recovery_required": { "const": true }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "event": {
+          "description": "Webhook event name (C16 core events plus INESA R1 v2.0 events).",
+          "type": "string",
+          "enum": [
+            "c2_placed_rod_ready",
+            "task_completed",
+            "recovery_required",
+            "task_failed",
+            "task_aborted",
+            "c2_lift_raised_trigger_pickup"
+          ]
+        },
+        "run_id": {
+          "description": "Gateway or Orin execution run identifier (UUID or safe identifier).",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "task": {
+          "description": "Executed task or flow name (e.g., \"r1_a2_c2_1\", \"instrument_demo_01\").",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "task_state": {
+          "description": "Unified task lifecycle state across INESA R1 v2.0 and iPad v2.",
+          "type": "string",
+          "enum": [
+            "idle",
+            "running",
+            "completed",
+            "failed",
+            "aborted",
+            "QUEUED",
+            "RUNNING",
+            "WAITING_DEVICE",
+            "PAUSING",
+            "PAUSED",
+            "STOPPING",
+            "STOPPED",
+            "SUCCEEDED",
+            "FAILED"
+          ]
+        },
+        "c2_placed": {
+          "description": "Whether the beaker has been placed onto the C2 lift platform.",
+          "type": "boolean"
+        },
+        "c2_coaxial_ok": {
+          "description": "Whether C2 rod coaxial alignment check passed, or null if not yet evaluated.",
+          "type": ["boolean", "null"]
+        },
+        "rod_ready": {
+          "description": "True when the C2 lift rod is cleared to lower safely.",
+          "type": "boolean"
+        },
+        "rod_state": {
+          "description": "Discrete C2 rod readiness state.",
+          "type": "string",
+          "enum": ["not_ready", "ready_to_lower", "blocked"]
+        },
+        "rod_state_label": {
+          "description": "Human-readable status label describing rod readiness.",
+          "type": "string"
+        },
+        "c2_placed_at": {
+          "description": "ISO-8601 timestamp when C2 placement was confirmed, or null.",
+          "type": ["string", "null"]
+        },
+        "retreat_m": {
+          "description": "Measured robot retreat distance in meters after C2 placement, or null.",
+          "type": ["number", "null"]
+        },
+        "error_code": {
+          "description": "Machine-readable INESA/partner error code (e.g., \"R1_COAXIAL_CHECK_FAILED\"), or null.",
+          "type": ["string", "null"]
+        },
+        "error": {
+          "description": "Human-readable error detail, or null.",
+          "type": ["string", "null"]
+        },
+        "event_id": {
+          "description": "Optional unique webhook delivery identifier for receiver idempotency.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "tenant_id": {
+          "description": "Optional tenant identifier associated with this task.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "site_id": {
+          "description": "Optional site identifier associated with this task.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ts_ns": {
+          "description": "Optional Unix nanosecond timestamp when the webhook event was emitted.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "occurred_at": {
+          "description": "Optional RFC 3339 wall-clock timestamp when the event occurred.",
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$"
+        },
+        "task_id": {
+          "description": "Optional iPad v2 task snapshot identifier.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "request_id": {
+          "description": "Optional originating partner request_id.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "flow_id": {
+          "description": "Optional originating iPad v2 flow_id.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "flow_revision": {
+          "description": "Optional flow revision string (e.g., \"instrument-box-v2\").",
+          "type": "string",
+          "minLength": 1
+        },
+        "device_id": {
+          "description": "Optional target device identifier.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "status": {
+          "description": "Optional iPad v2 uppercase task status.",
+          "type": "string",
+          "enum": [
+            "QUEUED",
+            "RUNNING",
+            "WAITING_DEVICE",
+            "PAUSING",
+            "PAUSED",
+            "STOPPING",
+            "STOPPED",
+            "SUCCEEDED",
+            "FAILED"
+          ]
+        },
+        "step": {
+          "description": "Optional current or failed step identifier (e.g., \"c2_place\").",
+          "type": "string",
+          "minLength": 1
+        },
+        "holder": {
+          "description": "Optional current custody holder of the sample beaker.",
+          "type": "string",
+          "enum": ["A", "R1-D", "B", "NOVA5", "C", "UNKNOWN", "pour_station"]
+        },
+        "return_target": {
+          "description": "Optional station target for sample return.",
+          "type": "string",
+          "enum": ["A", "B"]
+        },
+        "generation": {
+          "description": "Optional iPad v2 task generation/revision token.",
+          "type": "string"
+        },
+        "resource_held": {
+          "description": "Optional flag indicating the robot currently holds a sample or workstation lock.",
+          "type": "boolean"
+        },
+        "recovery_required": {
+          "description": "Optional flag indicating operator/supervisor recovery is required (must be true for recovery_required events).",
+          "type": "boolean"
+        },
+        "fault": {
+          "description": "Optional fault summary string, or null.",
+          "type": ["string", "null"]
+        },
+        "rsi_case_bundle": {
+          "description": "Optional embedded r1_rsi_case_bundle_v1 payload preserved untouched for failure/HITL triage.",
+          "$ref": "#/$defs/r1_rsi_case_bundle_v1"
+        }
+      }
+    },
+    "r1_rsi_case_bundle_v1": {
+      "type": "object",
+      "description": "Verbatim backward-compatible R1-A7-D HITL Feedback & RSI Case Bundle v1 contract preserving all 11 required top-level fields and additionalProperties: false.",
+      "required": [
+        "schema",
+        "case_id",
+        "run_id",
+        "created_cst",
+        "run_snapshot",
+        "human_feedback",
+        "media_attachments",
+        "repair_routing",
+        "sim_counterfactual_seed",
+        "agent_repair_prompt",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "r1_rsi_case_bundle_v1",
+          "description": "Fixed schema version identifier for RSI case bundles."
+        },
+        "case_id": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "Unique RSI case bundle identifier (safe for filesystem directory names under <db_dir>/rsi_cases/<case_id>/)."
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "description": "Associated gateway or Orin run_id matching r1_run_log_record_v1.run_id."
+        },
+        "created_cst": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$",
+          "description": "Creation timestamp in Asia/Shanghai (CST, UTC+8), formatted as YYYY-MM-DD HH:MM:SS."
+        },
+        "run_snapshot": {
+          "description": "Point-in-time snapshot extracted from run_telemetry (r1_run_log_record_v1) for the target run_id, or null if submitted offline before ledger sync.",
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "schema": {
+              "type": "string",
+              "description": "Run log record schema identifier (e.g., \"r1_run_log_record_v1\")."
+            },
+            "seq_no": {
+              "type": ["integer", "null"],
+              "description": "Monotonic run ledger sequence number."
+            },
+            "run_id": {
+              "type": "string",
+              "description": "Run identifier matching the parent bundle run_id."
+            },
+            "short_id": {
+              "type": ["string", "null"],
+              "description": "Shortened run identifier prefix."
+            },
+            "source": {
+              "type": ["string", "null"],
+              "description": "Telemetry producer source identifier."
+            },
+            "task": {
+              "type": ["string", "null"],
+              "description": "Executed task name."
+            },
+            "task_label": {
+              "type": ["string", "null"],
+              "description": "Human-readable task label."
+            },
+            "is_primary_mission": {
+              "type": ["boolean", "null"],
+              "description": "Whether this run was a primary mission."
+            },
+            "mode": {
+              "type": ["string", "null"],
+              "description": "Execution mode recorded for the run."
+            },
+            "state": {
+              "type": ["string", "null"],
+              "description": "Final or snapshot run state."
+            },
+            "state_label": {
+              "type": ["string", "null"],
+              "description": "Human-readable state label."
+            },
+            "overall_ok": {
+              "type": ["boolean", "null"],
+              "description": "Whether the run succeeded overall."
+            },
+            "started_cst": {
+              "type": ["string", "null"],
+              "description": "Run start timestamp in CST (YYYY-MM-DD HH:MM:SS)."
+            },
+            "timestamp_source": {
+              "type": ["string", "null"],
+              "description": "Clock source used for run timestamps."
+            },
+            "git_sha": {
+              "type": ["string", "null"],
+              "description": "Short git SHA of the running code."
+            },
+            "git_sha_full": {
+              "type": ["string", "null"],
+              "description": "Full 40-char git SHA of the running code."
+            },
+            "timing": {
+              "description": "Captured stage and overall timing metrics.",
+              "type": ["object", "null"],
+              "additionalProperties": true,
+              "properties": {
+                "total_elapsed_s": {
+                  "type": ["number", "null"],
+                  "description": "Total elapsed run duration in seconds."
+                },
+                "active_motion_elapsed_s": {
+                  "type": ["number", "null"],
+                  "description": "Elapsed time spent in active robot motion in seconds."
+                },
+                "lift_hold_elapsed_s": {
+                  "type": ["number", "null"],
+                  "description": "Elapsed time waiting on C2 lift hold in seconds."
+                },
+                "sub_180s_ok": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether the run completed within the 180s target."
+                },
+                "stage_timings_s": {
+                  "type": ["object", "null"],
+                  "description": "Per-stage elapsed duration map in seconds.",
+                  "additionalProperties": { "type": ["number", "null"] }
+                }
+              }
+            },
+            "metrics": {
+              "description": "Captured docking, placement, and force acceptance metrics.",
+              "type": ["object", "null"],
+              "additionalProperties": true,
+              "properties": {
+                "a2_pick_gripper_rad": {
+                  "type": ["number", "null"],
+                  "description": "Gripper closure angle in radians during A2 pick."
+                },
+                "c2_dock_lateral_mm": {
+                  "type": ["number", "null"],
+                  "description": "C2 base docking lateral offset in mm."
+                },
+                "c2_dock_forward_mm": {
+                  "type": ["number", "null"],
+                  "description": "C2 base docking forward offset in mm."
+                },
+                "c2_dock_yaw_deg": {
+                  "type": ["number", "null"],
+                  "description": "C2 base docking yaw error in degrees."
+                },
+                "a2_dock_lateral_mm": {
+                  "type": ["number", "null"],
+                  "description": "A2 base docking lateral offset in mm."
+                },
+                "a2_dock_forward_mm": {
+                  "type": ["number", "null"],
+                  "description": "A2 base docking forward offset in mm."
+                },
+                "a2_dock_yaw_deg": {
+                  "type": ["number", "null"],
+                  "description": "A2 base docking yaw error in degrees."
+                },
+                "c2_rod_coaxial_ok": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether C2 rod coaxial acceptance passed."
+                },
+                "c2_rod_offset_mm": {
+                  "type": ["number", "null"],
+                  "description": "Measured C2 rod coaxial offset in mm."
+                },
+                "c2_backstop_contact": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether C2 backstop contact was detected."
+                },
+                "c2_touchdown_verified": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether C2 beaker touchdown was verified."
+                },
+                "c2_seated_dz_mm": {
+                  "type": ["number", "null"],
+                  "description": "Measured C2 seated vertical delta in mm."
+                },
+                "c2_peak_upward_force_n": {
+                  "type": ["number", "null"],
+                  "description": "Measured C2 peak upward force in Newtons."
+                },
+                "c2_retreat_m": {
+                  "type": ["number", "null"],
+                  "description": "Measured C2 retreat distance in meters."
+                },
+                "a2_touchdown_verified": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether A2 beaker touchdown was verified."
+                },
+                "a2_seated_dz_mm": {
+                  "type": ["number", "null"],
+                  "description": "Measured A2 seated vertical delta in mm."
+                }
+              }
+            },
+            "reliability": {
+              "description": "Reliability, watchdog, and auto-recovery diagnostics.",
+              "type": ["object", "null"],
+              "additionalProperties": true,
+              "properties": {
+                "failed_stage": {
+                  "type": ["string", "null"],
+                  "description": "Stage identifier where failure occurred."
+                },
+                "error_code": {
+                  "type": ["string", "null"],
+                  "description": "Error code recorded for the run."
+                },
+                "error_summary": {
+                  "type": ["string", "null"],
+                  "description": "Short summary of the run error."
+                },
+                "cold_boot_recovered": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether cold-boot recovery ran."
+                },
+                "watchdog_stall_20s_count": {
+                  "type": ["integer", "null"],
+                  "description": "Count of 20s watchdog stalls observed."
+                },
+                "auto_recover_count": {
+                  "type": ["integer", "null"],
+                  "description": "Count of automatic recovery attempts."
+                },
+                "auto_reset_triggered": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether automatic reset was triggered."
+                },
+                "auto_reset_ok": {
+                  "type": ["boolean", "null"],
+                  "description": "Whether automatic reset succeeded."
+                }
+              }
+            }
+          }
+        },
+        "human_feedback": {
+          "type": "object",
+          "description": "Structured operator HITL acceptance verdict, dimensional scores, blamed stage, and symptom tags.",
+          "required": [
+            "verdict",
+            "human_reward",
+            "scores",
+            "blamed_stage",
+            "symptom_tags",
+            "operator_notes",
+            "video_timestamp_s"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "verdict": {
+              "type": "string",
+              "enum": ["pass", "imperfect_pass", "fail"],
+              "description": "Overall human acceptance verdict independent of gateway exit code."
+            },
+            "human_reward": {
+              "type": "number",
+              "minimum": -1.0,
+              "maximum": 1.0,
+              "description": "Scalar RLHF-style preference reward in [-1.0, +1.0]."
+            },
+            "scores": {
+              "type": "object",
+              "description": "Normalized multi-dimensional quality scores.",
+              "required": [
+                "coaxial_score",
+                "touchdown_smoothness",
+                "liquid_stability",
+                "docking_accuracy"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "coaxial_score": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Normalized C2 114 rod coaxial alignment quality (0=missed/risk, 1=centered <=6mm)."
+                },
+                "touchdown_smoothness": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Normalized placement touchdown smoothness without midair drop, bounce, or hard push."
+                },
+                "liquid_stability": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Normalized beaker uprightness and anti-slosh / anti-spill stability."
+                },
+                "docking_accuracy": {
+                  "type": "number",
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Normalized chassis base docking accuracy at A2/C2."
+                },
+                "safety_score": {
+                  "type": ["number", "null"],
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Optional Phase-2+ fifth dimension for explicit safety margin (clearance, 114 interlock, custody)."
+                },
+                "timeliness_score": {
+                  "type": ["number", "null"],
+                  "minimum": 0.0,
+                  "maximum": 1.0,
+                  "description": "Optional Phase-2+ sixth dimension for cycle-time efficiency vs 180s single-leg target."
+                }
+              }
+            },
+            "blamed_stage": {
+              "type": "string",
+              "enum": [
+                "",
+                "preflight",
+                "boot_prepare",
+                "a2_dock",
+                "a2_pick",
+                "nav_a2_to_c2",
+                "c2_place",
+                "return_a2",
+                "c2_lift_cycle",
+                "pickup_preflight",
+                "nav_a2_to_c2_empty",
+                "c2_pick",
+                "nav_c2_to_a2_carrying",
+                "a2_place",
+                "smart_reset_a2",
+                "smart_reset_c2",
+                "smart_reset_in_place",
+                "hardware_lift_114",
+                "unknown",
+                "other"
+              ],
+              "description": "Stage blamed by the human operator for the observed defect or failure (empty string allowed for clean pass runs)."
+            },
+            "symptom_tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "description": "Structured defect taxonomy tags. Canonical Phase-1 tags include: grasp_too_high, c2_not_coaxial, drop_before_touchdown, overpush_tilt_risk, dock_lateral_offset, stall_over_20s, lift_114_sync, vision_occluded, beaker_toppled, daemon_crash_rc1, wrist_head_conflict, premature_contact_slide, retreat_snag, phantom_place_prevented."
+            },
+            "operator_notes": {
+              "type": "string",
+              "maxLength": 4000,
+              "description": "Free-text field observation notes from the human operator."
+            },
+            "video_timestamp_s": {
+              "type": ["number", "null"],
+              "minimum": 0.0,
+              "description": "Offset in seconds pointing to the failure keyframe inside the attached video."
+            }
+          }
+        },
+        "media_attachments": {
+          "type": "array",
+          "description": "Uploaded operator phone videos/photos and/or edge blackbox camera slices.",
+          "items": {
+            "type": "object",
+            "description": "One attached media artifact pinned by size and SHA-256 digest.",
+            "required": [
+              "filename",
+              "mime_type",
+              "size_bytes",
+              "sha256",
+              "uri"
+            ],
+            "additionalProperties": true,
+            "properties": {
+              "filename": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "pattern": "^[A-Za-z0-9._-]+$",
+                "description": "Sanitized basename stored under <db_dir>/feedback_media/<run_id>/."
+              },
+              "mime_type": {
+                "type": "string",
+                "description": "MIME type such as video/mp4, video/quicktime, video/webm, image/jpeg, image/png."
+              },
+              "size_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 67108864,
+                "description": "File size in bytes (Phase-1 gateway cap: 64 MiB = 67108864 bytes)."
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$",
+                "description": "Lowercase hex SHA-256 digest of the stored media payload."
+              },
+              "uri": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Gateway-relative retrieval URI (e.g., /r1/feedback/media/<run_id>/<filename>) or controlled archive URI."
+              }
+            }
+          }
+        },
+        "repair_routing": {
+          "type": "object",
+          "description": "Remediation tier routing and candidate target files for autonomous or HITL repair.",
+          "required": [
+            "tier",
+            "rationale",
+            "target_files"
+          ],
+          "additionalProperties": true,
+          "properties": {
+            "tier": {
+              "type": "string",
+              "enum": [
+                "L1_PARAM_CALIB",
+                "L2_CODE_PATCH",
+                "L3_SIM_RL_REWARD"
+              ],
+              "description": "Autonomous remediation tier: L1 parameter/calibration hotfix, L2 controller/state-machine code patch, or L3 Sim-RL reward shaping & retraining."
+            },
+            "rationale": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Deterministic rule-based or VLM-augmented justification for the selected tier."
+            },
+            "target_files": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Repo-relative candidate source/config files for the repair worker."
+            },
+            "requires_human_approval": {
+              "type": "boolean",
+              "description": "Optional safety interlock flag; must be true for beaker_toppled, lift_114_sync, or hardware promotion."
+            },
+            "suggested_fm_id": {
+              "type": ["string", "null"],
+              "description": "Optional mapping to historical failure mode catalog (FM1..FM8 or newly discovered FM ID)."
+            }
+          }
+        },
+        "sim_counterfactual_seed": {
+          "type": "object",
+          "required": [],
+          "additionalProperties": true,
+          "description": "Seed configuration enabling MuJoCo 3.5 counterfactual replay and CRN gauntlet regression.",
+          "properties": {
+            "env_module": {
+              "type": "string",
+              "description": "Target simulation env module (e.g., tools.simulation.beaker_skill_rl_envs or tools.simulation.beaker_upright_rl_env)."
+            },
+            "skill": {
+              "type": "string",
+              "description": "Target manipulation skill (a2_pick, c2_place, c2_pick, a2_place, upright_recovery)."
+            },
+            "failure_mode_hint": {
+              "type": ["string", "null"],
+              "description": "Historical failure mode hint (FM1..FM8) or custom tag."
+            },
+            "dock_fwd_mm": {
+              "type": ["number", "null"],
+              "description": "Initial docking forward offset in mm."
+            },
+            "dock_lat_mm": {
+              "type": ["number", "null"],
+              "description": "Initial docking lateral offset in mm."
+            },
+            "dock_yaw_deg": {
+              "type": ["number", "null"],
+              "description": "Initial docking yaw error in degrees."
+            },
+            "c2_rod_offset_mm": {
+              "type": ["number", "null"],
+              "description": "Measured C2 rod coaxial offset in mm."
+            },
+            "c2_seated_dz_mm": {
+              "type": ["number", "null"],
+              "description": "Measured C2 seated vertical offset in mm."
+            },
+            "c2_peak_upward_force_n": {
+              "type": ["number", "null"],
+              "description": "Measured C2 peak upward force in Newtons."
+            },
+            "wrist_clipped_or_mismatch": {
+              "type": "boolean",
+              "description": "Whether wrist clipping or joint limit mismatch occurred."
+            },
+            "release_height_bias_mm": {
+              "type": ["number", "null"],
+              "description": "Release height bias perturbation in mm."
+            },
+            "slide_drop_bias_mm": {
+              "type": ["number", "null"],
+              "description": "Slide drop bias perturbation in mm."
+            },
+            "crn_episodes": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 200,
+              "description": "Number of CRN counterfactual evaluation episodes."
+            },
+            "gate": {
+              "type": "object",
+              "description": "CRN Gauntlet pass thresholds.",
+              "properties": {
+                "safe_pass_min": {
+                  "type": "number",
+                  "const": 1.0,
+                  "description": "Required minimum safe pass rate (1.0)."
+                },
+                "vetoes_max": {
+                  "type": "integer",
+                  "const": 0,
+                  "description": "Maximum allowed safety vetoes (0)."
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "agent_repair_prompt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Self-contained prompt ready for copy-paste or automated dispatch to Google Antigravity SDK / Codex / Hermes in an isolated git worktree."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "recorded",
+            "queued",
+            "pending_triage",
+            "diagnosed",
+            "patching",
+            "sim_verifying",
+            "canary_testing",
+            "promoted",
+            "rolled_back",
+            "resolved",
+            "closed",
+            "rejected",
+            "needs_human_safety_review"
+          ],
+          "description": "Lifecycle state of the RSI case bundle (recorded = clean pass without defects, queued = actionable defect waiting for triage/repair)."
+        }
+      }
+    }
+  }
+}

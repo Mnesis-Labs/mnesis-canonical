@@ -7,6 +7,26 @@ validation, and JSONL I/O. Apache-2.0. See SPEC.md for the authoritative spec.
 import importlib.metadata as _metadata
 from pathlib import Path as _Path
 
+from .contracts import (
+    C14_MESSAGE_TYPES,
+    C14_REQUIRED_ENVELOPE_KEYS,
+    C15_CONTROLLED_STATIONS,
+    C15_MODES,
+    C15_SCHEMA_VERSION,
+    C16_TASK_STATUSES,
+    C16_WEBHOOK_EVENTS,
+    R1_RSI_BUNDLE_REQUIRED_KEYS,
+    compute_canonical_payload_sha256,
+    load_c14_schema,
+    load_c15_schema,
+    load_c16_schema,
+    load_contract_schema,
+    sign_mnesis_webhook_payload,
+    validate_edge_tunnel_envelope,
+    validate_partner_task_webhook,
+    validate_skill_plan,
+    verify_mnesis_signature_header,
+)
 from .embodiment_registry import (
     list_camera_names,
     list_embodiment_ids,
@@ -227,5 +247,24 @@ __all__ = [
     "validate_ps_message_jsonschema",
     "validate_ps_stream",
     "load_semantic_schema",
+    # Cloud-edge hybrid & partner contracts (C14, C15, C16)
+    "C14_MESSAGE_TYPES",
+    "C14_REQUIRED_ENVELOPE_KEYS",
+    "C15_SCHEMA_VERSION",
+    "C15_MODES",
+    "C15_CONTROLLED_STATIONS",
+    "C16_WEBHOOK_EVENTS",
+    "C16_TASK_STATUSES",
+    "R1_RSI_BUNDLE_REQUIRED_KEYS",
+    "load_contract_schema",
+    "load_c14_schema",
+    "load_c15_schema",
+    "load_c16_schema",
+    "validate_edge_tunnel_envelope",
+    "validate_skill_plan",
+    "validate_partner_task_webhook",
+    "compute_canonical_payload_sha256",
+    "sign_mnesis_webhook_payload",
+    "verify_mnesis_signature_header",
     "__version__",
 ]

@@ -1,10 +1,16 @@
 {
   "version": 1,
   "files": {
+    "XR_ROBOT_CONTRACT.md": "493715df7deea228dfa6c78af64be29e340c907dbec41086511fb31151d12887",
+    "c14-edge-tunnel-envelope.schema.json": "ad69eb7f1cfcf7f53e3071494b006a29d07610530e4a2d6866a2938aa0c0c5ea",
+    "c15-skill-plan-v1.schema.json": "ef7089644d45a2a04c275fb94d5482a8ea1231c04b39d1a56e9e7d692c906092",
+    "c16-partner-task-webhook-v1.schema.json": "f302faf5d0285398443d17213ba137a35a61bf0c0c65f56a0c35e927ef149365",
     "canonical_frame_schema_REFERENCE.md": "2b13b97632859a74ae9bb2a68c944da16bd2c8f4e11046360fa847965b6163e2",
     "webrtc_signaling.schema.json": "956c030879e967e27a05d15092f76029c8de64c1b7ec7fb64c52dfcfc951d203",
     "xr_bridge_SPEC.md": "486cf763237d6e09393bfea1890f690c80a537eacce7a0486a8d8ffe90b0a04d",
-    "XR_ROBOT_CONTRACT.md": "493715df7deea228dfa6c78af64be29e340c907dbec41086511fb31151d12887",
+    "mnesis_canonical/contracts/c14-edge-tunnel-envelope.schema.json": "ad69eb7f1cfcf7f53e3071494b006a29d07610530e4a2d6866a2938aa0c0c5ea",
+    "mnesis_canonical/contracts/c15-skill-plan-v1.schema.json": "ef7089644d45a2a04c275fb94d5482a8ea1231c04b39d1a56e9e7d692c906092",
+    "mnesis_canonical/contracts/c16-partner-task-webhook-v1.schema.json": "f302faf5d0285398443d17213ba137a35a61bf0c0c65f56a0c35e927ef149365",
     "mnesis_canonical/contracts/c2_recording_manifest.schema.json": "1a5d509fa5a49f262926729937cf89e40bdfc3bbf5d9a051fe4b2f1ca63a7cb0"
   }
 }
