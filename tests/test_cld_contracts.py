@@ -1521,6 +1521,137 @@ def test_whole_number_float_parity_and_semantic_strictness(monkeypatch):
         assert any(expected_substr in e for e in errs_no_js), errs_no_js
 
 
+def test_large_400_digit_integers_do_not_overflow(monkeypatch):
+    """400+ digit valid-JSON ints must not trigger OverflowError in validators or bounds checks."""
+    huge = 10**400
+    huge_neg = -(10**400)
+
+    c14_rb_ok = _make_c14_envelope(
+        "canary_rollback",
+        {
+            "rollback_id": "rb-huge",
+            "phase": "ack",
+            "reason": "timeout",
+            "trigger_source": "g7_canary_rollback",
+            "from_version": "0.6.2",
+            "to_version": "0.6.1",
+            "sla_limit_s": 30.0,
+            "elapsed_s": huge,
+            "within_sla_30s": False,
+            "ack_token": "ack-huge",
+        },
+    )
+    c14_rb_mismatch = copy.deepcopy(c14_rb_ok)
+    c14_rb_mismatch["payload"]["within_sla_30s"] = True
+
+    c14_wal_bad = _make_c14_envelope(
+        "telemetry_batch",
+        {
+            "batch_id": "batch-huge-wal",
+            "offline_buffered": True,
+            "wal_first_seq": huge,
+            "wal_last_seq": 10,
+            "records": [
+                {
+                    "record_kind": "heartbeat",
+                    "recorded_at_ns": 1735632000000000000,
+                    "data": {"ok": True},
+                }
+            ],
+        },
+    )
+
+    c15_ts_ok = _make_valid_c15_plan(mode="sim")
+    c15_ts_ok["created_at_ns"] = huge
+    c15_ts_ok["expires_at_ns"] = huge + 1
+
+    c15_ts_bad = _make_valid_c15_plan(mode="sim")
+    c15_ts_bad["created_at_ns"] = huge
+    c15_ts_bad["expires_at_ns"] = huge
+
+    c15_vetoes_bad = _make_valid_c15_plan(mode="sim")
+    c15_vetoes_bad["authorizes_motion"] = True
+    c15_vetoes_bad["crn_gate"] = {
+        "receipt_id": "rcpt_huge",
+        "episodes": 200,
+        "safe_pass": 1.0,
+        "vetoes": huge,
+        "gate_passed": True,
+    }
+
+    c15_safepass_bad = _make_valid_c15_plan(mode="sim")
+    c15_safepass_bad["crn_gate"]["safe_pass"] = huge
+
+    # Verify _pure_stdlib_schema_errors handles huge ints across all 4 numeric bound keywords
+    bounds_schema = {
+        "type": "object",
+        "properties": {
+            "a": {"type": "number", "minimum": 0.5, "maximum": 10.5},
+            "b": {"type": "number", "exclusiveMinimum": 0.0, "exclusiveMaximum": 10.0},
+        },
+    }
+    assert mc_contracts._pure_stdlib_schema_errors({"a": huge, "b": huge_neg}, bounds_schema)
+    assert mc_contracts._pure_stdlib_schema_errors({"a": huge_neg, "b": huge}, bounds_schema)
+
+    for disable_js in (False, True):
+        if disable_js:
+            monkeypatch.setitem(sys.modules, "jsonschema", None)
+        assert validate_edge_tunnel_envelope(c14_rb_ok) == []
+        rb_errs = validate_edge_tunnel_envelope(c14_rb_mismatch)
+        assert any("within_sla_30s" in e for e in rb_errs), rb_errs
+        wal_errs = validate_edge_tunnel_envelope(c14_wal_bad)
+        assert any("wal_last_seq" in e for e in wal_errs), wal_errs
+
+        assert validate_skill_plan(c15_ts_ok) == []
+        ts_errs = validate_skill_plan(c15_ts_bad)
+        assert any("expires_at_ns" in e for e in ts_errs), ts_errs
+        veto_errs = validate_skill_plan(c15_vetoes_bad)
+        assert any("authorizes_motion" in e for e in veto_errs), veto_errs
+        sp_errs = validate_skill_plan(c15_safepass_bad)
+        assert any("safe_pass" in e for e in sp_errs), sp_errs
+
+
+def test_c15_non_string_dict_key_with_verify_canonical_hash_returns_error(monkeypatch):
+    """Non-string dict keys with verify_canonical_hash=True must return errors, not TypeError."""
+    plan_top = {**_make_valid_c15_plan(mode="sim"), 1: "a"}
+    plan_nested = _make_valid_c15_plan(mode="sim")
+    plan_nested["steps"][0]["params"] = {1: "a"}
+
+    for disable_js in (False, True):
+        if disable_js:
+            monkeypatch.setitem(sys.modules, "jsonschema", None)
+        for plan in (plan_top, plan_nested):
+            errs = validate_skill_plan(plan, verify_canonical_hash=True)
+            assert errs
+            assert any("canonical_payload_sha256" in e for e in errs), errs
+
+
+def test_c16_created_cst_rejects_non_ascii_digits(monkeypatch):
+    """created_cst must accept only ASCII [0-9] digits, rejecting Arabic-Indic digits."""
+    arabic_cst = "٢٠٢٦-١٢-٢٢ ١٩:١٥:٠٠"
+    assert mc_contracts._CST_TIMESTAMP_RE.match(arabic_cst) is None
+
+    bundle = _make_valid_rsi_bundle()
+    bundle["created_cst"] = arabic_cst
+
+    webhook = {
+        "event": "recovery_required",
+        "run_id": "64449bb8-0000-4000-8000-000000000000",
+        "task": "r1_a2_c2_1",
+        "task_state": "failed",
+        "recovery_required": True,
+        "rsi_case_bundle": copy.deepcopy(bundle),
+    }
+
+    for disable_js in (False, True):
+        if disable_js:
+            monkeypatch.setitem(sys.modules, "jsonschema", None)
+        bundle_errs = validate_partner_task_webhook(bundle)
+        assert any("created_cst" in e for e in bundle_errs), bundle_errs
+        webhook_errs = validate_partner_task_webhook(webhook)
+        assert any("created_cst" in e for e in webhook_errs), webhook_errs
+
+
 @pytest.mark.slow
 def test_wheel_install_ships_c14_c15_c16(tmp_path: Path) -> None:
     """Built wheel must include C14/C15/C16 schemas and load them outside the source tree."""

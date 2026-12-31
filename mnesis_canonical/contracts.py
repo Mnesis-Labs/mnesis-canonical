@@ -124,7 +124,9 @@ _RFC3339_RE = re.compile(
     r"^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])[Tt]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)"
     r"(\.\d+)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)\Z"
 )
-_CST_TIMESTAMP_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\Z")
+_CST_TIMESTAMP_RE = re.compile(
+    r"^([0-9]{4})-([0-9]{2})-([0-9]{2}) ([0-9]{2}):([0-9]{2}):([0-9]{2})\Z"
+)
 _SINGLE_LABEL_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
 _NUMERIC_SINGLE_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|0[0-7]+|[0-9]+)\Z")
 _ASCII_INT_RE = re.compile(r"^-?[0-9]+\Z")
@@ -244,11 +246,13 @@ def _check_strict_int(value: Any, path: str, errors: list[str]) -> None:
 
 
 def _is_finite_number(value: object) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
-    )
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
 
 
 def _json_equal(a: Any, b: Any) -> bool:
@@ -642,7 +646,7 @@ def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
         if (
             _is_finite_number(wal_first)
             and _is_finite_number(wal_last)
-            and float(wal_first) > float(wal_last)
+            and wal_first > wal_last
         ):
             errors.append(
                 f"payload.wal_last_seq: {wal_last} must be >= wal_first_seq ({wal_first})"
@@ -671,7 +675,7 @@ def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
             and _is_finite_number(elapsed)
             and isinstance(within_sla, bool)
         ):
-            expected_within = float(elapsed) <= float(sla_limit)
+            expected_within = elapsed <= sla_limit
             if within_sla is not expected_within:
                 errors.append(
                     f"payload.within_sla_30s: expected {expected_within} for "
@@ -732,7 +736,7 @@ def _c15_semantic_errors(
     if (
         _is_finite_number(created)
         and _is_finite_number(expires)
-        and float(expires) <= float(created)
+        and expires <= created
     ):
         errors.append(
             f"expires_at_ns: {expires} must be strictly greater than created_at_ns ({created})"
@@ -750,12 +754,19 @@ def _c15_semantic_errors(
                 )
         if verify_canonical_hash:
             declared_hash = sig.get("canonical_payload_sha256")
-            expected_hash = compute_canonical_payload_sha256(obj)
-            if isinstance(declared_hash, str) and declared_hash != expected_hash:
+            try:
+                expected_hash = compute_canonical_payload_sha256(obj)
+            except (TypeError, ValueError) as exc:
                 errors.append(
-                    f"signature.canonical_payload_sha256: {declared_hash!r} does not match "
-                    f"computed canonical payload digest {expected_hash!r}"
+                    f"signature.canonical_payload_sha256: cannot compute canonical payload "
+                    f"digest ({exc})"
                 )
+            else:
+                if isinstance(declared_hash, str) and declared_hash != expected_hash:
+                    errors.append(
+                        f"signature.canonical_payload_sha256: {declared_hash!r} does not match "
+                        f"computed canonical payload digest {expected_hash!r}"
+                    )
 
     if obj.get("mode") == "dry_run" and obj.get("authorizes_motion") is True:
         errors.append("authorizes_motion: mode 'dry_run' cannot set authorizes_motion=true")
@@ -869,8 +880,8 @@ def _c15_semantic_errors(
             safe_pass = crn_gate.get("safe_pass")
             gate_passed = crn_gate.get("gate_passed")
             if (
-                (_is_finite_number(vetoes) and float(vetoes) > 0)
-                or (_is_finite_number(safe_pass) and float(safe_pass) < 1.0)
+                (_is_finite_number(vetoes) and vetoes > 0)
+                or (_is_finite_number(safe_pass) and safe_pass < 1.0)
                 or gate_passed is False
             ):
                 errors.append(
