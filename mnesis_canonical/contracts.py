@@ -39,7 +39,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -116,6 +116,7 @@ _SCHEMA_ALIASES: dict[str, str] = {
 _REPO_CONTRACTS_DIR = Path(__file__).resolve().parent.parent / "contracts"
 
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_DISALLOWED_TEXT_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
@@ -195,21 +196,75 @@ def _json_path(parts: Iterable[str | int]) -> str:
     return out or "<root>"
 
 
-def _scalar_errors(node: object, path: list[str | int], errors: list[str]) -> None:
+def _scalar_errors(
+    node: object,
+    path: list[str | int],
+    errors: list[str],
+    *,
+    allow_multiline: Callable[[list[str | int]], bool] | None = None,
+) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
             if isinstance(key, str) and _CONTROL_CHAR_RE.search(key):
                 errors.append(
                     f"{_json_path([*path, key])}: control characters are not allowed in key {key!r}"
                 )
-            _scalar_errors(value, [*path, str(key)], errors)
+            _scalar_errors(value, [*path, str(key)], errors, allow_multiline=allow_multiline)
     elif isinstance(node, list):
         for idx, value in enumerate(node):
-            _scalar_errors(value, [*path, idx], errors)
+            _scalar_errors(value, [*path, idx], errors, allow_multiline=allow_multiline)
     elif isinstance(node, float) and not math.isfinite(node):
         errors.append(f"{_json_path(path)}: non-finite number {node!r} is not allowed")
-    elif isinstance(node, str) and _CONTROL_CHAR_RE.search(node):
-        errors.append(f"{_json_path(path)}: control characters are not allowed in {node!r}")
+    elif isinstance(node, str):
+        pattern = (
+            _DISALLOWED_TEXT_CONTROL_CHAR_RE
+            if allow_multiline is not None and allow_multiline(path)
+            else _CONTROL_CHAR_RE
+        )
+        if pattern.search(node):
+            errors.append(f"{_json_path(path)}: control characters are not allowed in {node!r}")
+
+
+def _is_c14_multiline_text_path(path: list[str | int], msg_type: object) -> bool:
+    if len(path) >= 2 and path[0] == "payload" and path[1] == "body":
+        return msg_type in ("rpc_req", "rpc_resp")
+    return path == ["payload", "error"] and msg_type in ("rpc_resp", "canary_rollback")
+
+
+def _is_c15_multiline_text_path(path: list[str | int]) -> bool:
+    if path == ["goal"]:
+        return True
+    return (
+        len(path) == 3
+        and path[0] == "steps"
+        and _is_non_bool_int(path[1])
+        and path[2] == "summary"
+    )
+
+
+_C16_RSI_MULTILINE_PATHS = frozenset(
+    {
+        ("agent_repair_prompt",),
+        ("human_feedback", "operator_notes"),
+        ("repair_routing", "rationale"),
+        ("run_snapshot", "reliability", "error_summary"),
+    }
+)
+
+
+def _is_c16_multiline_text_path(
+    path: list[str | int], *, has_event: bool, is_rsi_bundle: bool
+) -> bool:
+    key = tuple(path)
+    if has_event:
+        if key in {("error",), ("fault",)}:
+            return True
+        if key and key[0] == "rsi_case_bundle":
+            return key[1:] in _C16_RSI_MULTILINE_PATHS
+        return False
+    if is_rsi_bundle:
+        return key in _C16_RSI_MULTILINE_PATHS
+    return False
 
 
 def _rfc3339_calendar_error(value: str) -> str | None:
@@ -592,12 +647,17 @@ def _is_bad_rpc_path(req_path: str) -> bool:
 
 def _c14_semantic_errors(obj: dict[str, Any]) -> list[str]:
     errors: list[str] = []
-    _scalar_errors(obj, [], errors)
+    msg_type = obj.get("type")
+    _scalar_errors(
+        obj,
+        [],
+        errors,
+        allow_multiline=lambda p: _is_c14_multiline_text_path(p, msg_type),
+    )
 
     _check_strict_int(obj.get("seq"), "seq", errors)
     _check_strict_int(obj.get("ts_ns"), "ts_ns", errors)
 
-    msg_type = obj.get("type")
     payload = obj.get("payload")
     if not isinstance(payload, dict):
         return errors
@@ -727,7 +787,7 @@ def _c15_semantic_errors(
     obj: dict[str, Any], *, verify_canonical_hash: bool = False
 ) -> list[str]:
     errors: list[str] = []
-    _scalar_errors(obj, [], errors)
+    _scalar_errors(obj, [], errors, allow_multiline=_is_c15_multiline_text_path)
 
     created = obj.get("created_at_ns")
     expires = obj.get("expires_at_ns")
@@ -999,7 +1059,16 @@ def _check_c16_rsi_bundle_ints(
 
 def _c16_semantic_errors(obj: dict[str, Any]) -> list[str]:
     errors: list[str] = []
-    _scalar_errors(obj, [], errors)
+    has_event = "event" in obj
+    is_rsi_bundle = obj.get("schema") == "r1_rsi_case_bundle_v1"
+    _scalar_errors(
+        obj,
+        [],
+        errors,
+        allow_multiline=lambda p: _is_c16_multiline_text_path(
+            p, has_event=has_event, is_rsi_bundle=is_rsi_bundle
+        ),
+    )
 
     # Branch 1: partner_task_submit
     if "event" not in obj and obj.get("schema") != "r1_rsi_case_bundle_v1":
@@ -1132,6 +1201,8 @@ def verify_mnesis_signature_header(
     (when ``tolerance_s`` is set), or mismatched digests.
     """
     if not isinstance(header_value, str) or not header_value.strip():
+        return False
+    if _CONTROL_CHAR_RE.search(header_value):
         return False
     secret_bytes = _to_bytes(secret)
     if not secret_bytes:

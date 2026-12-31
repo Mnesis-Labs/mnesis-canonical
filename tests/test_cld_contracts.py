@@ -1652,6 +1652,290 @@ def test_c16_created_cst_rejects_non_ascii_digits(monkeypatch):
         assert any("created_cst" in e for e in webhook_errs), webhook_errs
 
 
+@pytest.mark.parametrize("text", ["line one\nline two", "line one\r\nline two", "col1\tcol2"])
+@pytest.mark.parametrize("disable_js", [False, True])
+def test_multiline_whitespace_allowed_in_free_text_fields(monkeypatch, text: str, disable_js: bool):
+    """Allow LF/CRLF/TAB in free-text payloads while staying in parity with JSON Schema."""
+    if disable_js:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    rpc_resp = _make_c14_envelope(
+        "rpc_resp",
+        {
+            "request_id": "req-1",
+            "device_id": "r1d_orin",
+            "status": 200,
+            "ok": True,
+            "body": text,
+            "error": text,
+        },
+    )
+    assert validate_edge_tunnel_envelope(rpc_resp) == []
+
+    rpc_resp_nested = _make_c14_envelope(
+        "rpc_resp",
+        {
+            "request_id": "req-2",
+            "device_id": "r1d_orin",
+            "status": 200,
+            "ok": True,
+            "body": {"stdout": text, "lines": [text]},
+        },
+    )
+    assert validate_edge_tunnel_envelope(rpc_resp_nested) == []
+
+    rpc_req = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "req-3",
+            "device_id": "r1d_orin",
+            "method": "POST",
+            "path": "/api/r1a7d/note",
+            "body": {"note": text},
+        },
+    )
+    assert validate_edge_tunnel_envelope(rpc_req) == []
+
+    rollback_failed = _make_c14_envelope(
+        "canary_rollback",
+        {
+            "rollback_id": "rb-1",
+            "phase": "failed",
+            "reason": "healthcheck_failed",
+            "trigger_source": "g7_canary_rollback",
+            "from_version": "0.6.2",
+            "to_version": "0.6.1",
+            "sla_limit_s": 30.0,
+            "error": text,
+        },
+    )
+    assert validate_edge_tunnel_envelope(rollback_failed) == []
+
+    plan = _make_valid_c15_plan(mode="sim")
+    plan["goal"] = f"Goal:\n{text}"
+    plan["steps"][0]["summary"] = text
+    plan["signature"]["canonical_payload_sha256"] = compute_canonical_payload_sha256(plan)
+    assert validate_skill_plan(plan, verify_canonical_hash=True) == []
+
+    bundle = _make_valid_rsi_bundle()
+    bundle["agent_repair_prompt"] = text
+    bundle["human_feedback"]["operator_notes"] = text
+    bundle["repair_routing"]["rationale"] = text
+    bundle["run_snapshot"]["reliability"]["error_summary"] = text
+    assert validate_partner_task_webhook(bundle) == []
+
+    webhook = {
+        "event": "recovery_required",
+        "run_id": "64449bb8-0000-4000-8000-000000000000",
+        "task": "r1_a2_c2_1",
+        "task_state": "failed",
+        "recovery_required": True,
+        "error": text,
+        "fault": text,
+        "rsi_case_bundle": copy.deepcopy(bundle),
+    }
+    assert validate_partner_task_webhook(webhook) == []
+
+
+@pytest.mark.parametrize("bad_char", ["\x00", "\x07", "\x0b", "\x0c", "\x1b", "\x7f"])
+@pytest.mark.parametrize("disable_js", [False, True])
+def test_dangerous_control_chars_rejected_in_free_text_fields(
+    monkeypatch, bad_char: str, disable_js: bool
+):
+    """NUL, BEL, VT, FF, ESC, DEL remain rejected even inside free-text fields."""
+    if disable_js:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    bad_text = f"ok{bad_char}bad"
+
+    rpc_resp = _make_c14_envelope(
+        "rpc_resp",
+        {
+            "request_id": "req-1",
+            "device_id": "r1d_orin",
+            "status": 200,
+            "ok": True,
+            "body": bad_text,
+        },
+    )
+    rpc_resp_errs = validate_edge_tunnel_envelope(rpc_resp)
+    assert any("payload.body" in e and "control" in e for e in rpc_resp_errs)
+
+    rpc_resp_nested = _make_c14_envelope(
+        "rpc_resp",
+        {
+            "request_id": "req-2",
+            "device_id": "r1d_orin",
+            "status": 200,
+            "ok": True,
+            "body": {"lines": [bad_text]},
+        },
+    )
+    assert any(
+        "payload.body.lines[0]" in e and "control" in e
+        for e in validate_edge_tunnel_envelope(rpc_resp_nested)
+    )
+
+    plan = _make_valid_c15_plan(mode="sim")
+    plan["goal"] = bad_text
+    plan["steps"][0]["summary"] = bad_text
+    plan_errs = validate_skill_plan(plan)
+    assert any("goal" in e and "control" in e for e in plan_errs)
+    assert any("steps[0].summary" in e and "control" in e for e in plan_errs)
+
+    bundle = _make_valid_rsi_bundle()
+    bundle["agent_repair_prompt"] = bad_text
+    bundle["human_feedback"]["operator_notes"] = bad_text
+    bundle["repair_routing"]["rationale"] = bad_text
+    bundle["run_snapshot"]["reliability"]["error_summary"] = bad_text
+    bundle_errs = validate_partner_task_webhook(bundle)
+    assert any("agent_repair_prompt" in e and "control" in e for e in bundle_errs)
+    assert any("operator_notes" in e and "control" in e for e in bundle_errs)
+    assert any("rationale" in e and "control" in e for e in bundle_errs)
+    assert any("error_summary" in e and "control" in e for e in bundle_errs)
+
+    webhook = {
+        "event": "recovery_required",
+        "run_id": "64449bb8-0000-4000-8000-000000000000",
+        "task": "r1_a2_c2_1",
+        "task_state": "failed",
+        "recovery_required": True,
+        "error": bad_text,
+        "fault": bad_text,
+        "rsi_case_bundle": copy.deepcopy(bundle),
+    }
+    wh_errs = validate_partner_task_webhook(webhook)
+    assert any("error:" in e and "control" in e for e in wh_errs)
+    assert any("fault:" in e and "control" in e for e in wh_errs)
+    assert any("rsi_case_bundle.agent_repair_prompt" in e and "control" in e for e in wh_errs)
+
+
+@pytest.mark.parametrize("ws_ctrl", ["\n", "\r", "\t"])
+@pytest.mark.parametrize("disable_js", [False, True])
+def test_lf_cr_tab_still_rejected_in_keys_paths_ids_and_headers(
+    monkeypatch, ws_ctrl: str, disable_js: bool
+):
+    """LF/CR/TAB remain strictly rejected in keys, paths, IDs, headers, and signatures."""
+    if disable_js:
+        monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    # Nested dict key inside free-text body must still reject LF/CR/TAB
+    key_env = _make_c14_envelope(
+        "rpc_resp",
+        {
+            "request_id": "req-k",
+            "device_id": "r1d_orin",
+            "status": 200,
+            "ok": True,
+            "body": {f"bad{ws_ctrl}key": "line1\nline2"},
+        },
+    )
+    key_errs = validate_edge_tunnel_envelope(key_env)
+    assert any("control characters are not allowed in key" in e for e in key_errs)
+
+    # Unexpected payload.body on non-RPC envelope must remain strictly checked
+    hello_body_env = _make_c14_envelope(
+        "hello",
+        {
+            "agent_id": "edge-1",
+            "edge_role": "primary",
+            "software_version": "0.6.1",
+            "orin_connected": True,
+            "body": f"a{ws_ctrl}b",
+        },
+    )
+    hello_errs = validate_edge_tunnel_envelope(hello_body_env)
+    assert any("payload.body" in e and "control" in e for e in hello_errs), hello_errs
+
+    # rpc_req.path, headers value/key, confirm_header
+    req_env = _make_c14_envelope(
+        "rpc_req",
+        {
+            "request_id": "req-p",
+            "device_id": "r1d_orin",
+            "method": "POST",
+            "path": f"/api{ws_ctrl}/healthz",
+            "headers": {"X-Test": f"ok{ws_ctrl}injected"},
+            "hardware_gate": {
+                "confirmed": True,
+                "allow_hardware": True,
+                "confirm_header": f"confirmed{ws_ctrl}x",
+            },
+        },
+    )
+    req_errs = validate_edge_tunnel_envelope(req_env)
+    assert any("payload.path" in e for e in req_errs), req_errs
+    assert any("payload.headers.X-Test" in e and "control" in e for e in req_errs), req_errs
+    assert any("confirm_header" in e and "control" in e for e in req_errs), req_errs
+
+    # tenant_id, site_id, device_id across C14
+    id_env = _make_c14_envelope(
+        "rpc_resp",
+        {
+            "request_id": "req-id",
+            "device_id": f"r1d_orin{ws_ctrl}",
+            "status": 200,
+            "ok": True,
+        },
+    )
+    id_env["tenant_id"] = f"tenant-inesa{ws_ctrl}"
+    id_env["site_id"] = f"site-01{ws_ctrl}"
+    id_errs = validate_edge_tunnel_envelope(id_env)
+    assert any("tenant_id" in e and "control" in e for e in id_errs), id_errs
+    assert any("site_id" in e and "control" in e for e in id_errs), id_errs
+    assert any("payload.device_id" in e and "control" in e for e in id_errs), id_errs
+
+    # C15 signature headers/metadata and tenant/site IDs
+    plan = _make_valid_c15_plan(mode="sim")
+    plan["tenant_id"] = f"tenant-inesa{ws_ctrl}"
+    plan["site_id"] = f"site-01{ws_ctrl}"
+    plan["signature"]["key_id"] = f"hub-key{ws_ctrl}1"
+    plan["signature"]["sig"] = f"{SAMPLE_SIG}{ws_ctrl}"
+    plan_errs = validate_skill_plan(plan)
+    assert any("tenant_id" in e and "control" in e for e in plan_errs), plan_errs
+    assert any("site_id" in e and "control" in e for e in plan_errs), plan_errs
+    assert any("signature.key_id" in e and "control" in e for e in plan_errs), plan_errs
+    assert any("signature.sig" in e and "control" in e for e in plan_errs), plan_errs
+
+    # C16 IDs (including webhook identifiers) and unexpected top-level prompt
+    wh = {
+        "event": "recovery_required",
+        "run_id": f"run-1{ws_ctrl}",
+        "task": "r1_a2_c2_1",
+        "task_state": "failed",
+        "recovery_required": True,
+        "tenant_id": f"tenant-1{ws_ctrl}",
+        "site_id": f"site-1{ws_ctrl}",
+        "device_id": f"dev-1{ws_ctrl}",
+        "error_code": f"ERR{ws_ctrl}1",
+        "agent_repair_prompt": f"a{ws_ctrl}b",
+    }
+    wh_errs = validate_partner_task_webhook(wh)
+    for field in (
+        "run_id",
+        "tenant_id",
+        "site_id",
+        "device_id",
+        "error_code",
+        "agent_repair_prompt",
+    ):
+        assert any(f"{field}:" in e and "control" in e for e in wh_errs), (field, wh_errs)
+
+    # verify_mnesis_signature_header must reject LF/CR/TAB anywhere in header
+    body = b'{"ok":true}'
+    secret = "whsec_test_secret_123"
+    sig_header = sign_mnesis_webhook_payload(body, secret, timestamp=1735632000)
+    assert not verify_mnesis_signature_header(body, f"{sig_header}{ws_ctrl}", secret)
+    assert not verify_mnesis_signature_header(
+        body, sig_header.replace(",", f",{ws_ctrl}", 1), secret
+    )
+    raw_digest = mc_contracts.hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    assert not verify_mnesis_signature_header(body, f"sha256={raw_digest}{ws_ctrl}", secret)
+    assert not verify_mnesis_signature_header(body, f"sha256={ws_ctrl}{raw_digest}", secret)
+    assert verify_mnesis_signature_header(body, sig_header.replace(",", ", "), secret)
+    assert not verify_mnesis_signature_header(body, f"{sig_header}\x00", secret)
+
+
 @pytest.mark.slow
 def test_wheel_install_ships_c14_c15_c16(tmp_path: Path) -> None:
     """Built wheel must include C14/C15/C16 schemas and load them outside the source tree."""
