@@ -729,6 +729,30 @@ DONE / BLOCKED / PARTIAL
 """
 
 
+def _is_live_worktree(wt: pathlib.Path) -> bool:
+    """判断 wt 是否为独立注册的 git worktree（而非父仓内的空壳目录）。"""
+    if not wt.is_dir() or not (wt / ".git").exists():
+        return False
+    r = sh(["git", "rev-parse", "--show-toplevel"], cwd=wt)
+    top = (r.stdout or "").strip()
+    if r.returncode != 0 or not top:
+        return False
+    return pathlib.Path(top).resolve() == wt.resolve()
+
+
+def _changed_files(wt: pathlib.Path, base_sha: str) -> list[str]:
+    """返回未提交改动 + 相对 base_sha 已提交改动的文件列表（去重保序）。"""
+    items: list[str] = []
+    st = sh(["git", "status", "--porcelain"], cwd=wt)
+    if st.returncode == 0:
+        items.extend(ln.rstrip("\r\n") for ln in (st.stdout or "").splitlines() if ln.strip())
+    if base_sha:
+        df = sh(["git", "diff", "--name-only", f"{base_sha}..HEAD"], cwd=wt)
+        if df.returncode == 0:
+            items.extend(ln.strip() for ln in (df.stdout or "").splitlines() if ln.strip())
+    return list(dict.fromkeys(items))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("issue", type=int)
@@ -831,21 +855,30 @@ def main() -> int:
     # 一个文件都没有，验收阶段才报「找不到 Unity 工程目录」—— 而那时工人已经
     # 白跑了一整轮。**「目录在」不等于「worktree 在」。**
     #
-    # 判据改成问 git：`git rev-parse --git-dir` 在真 worktree 里才成功。
-    is_live = wt.is_dir() and sh(["git", "rev-parse", "--git-dir"], cwd=wt).returncode == 0
+    # 判据改成问 git 且确认顶层目录就是 wt 本身（防止父仓内空壳目录绕过 worktree 隔离）。
+    is_live = _is_live_worktree(wt)
     if wt.is_dir() and not is_live:
         note(f"#{n} 发现空壳目录（git 已不认它），删掉重建：{wt}")
         shutil.rmtree(wt, ignore_errors=True)
     if not is_live:
         base = (os.environ.get("MNESIS_BASE_REF") or "").strip() or f"origin/{default_branch()}"
         if base.startswith("origin/"):
-            sh(["git", "fetch", "origin", base.split("/", 1)[1]], cwd=REPO_ROOT)
+            fr = sh(["git", "fetch", "origin", base.split("/", 1)[1]], cwd=REPO_ROOT)
+            if fr.returncode != 0:
+                tail_err = (fr.stderr or "").strip()[-200:]
+                note(
+                    f"#{n} ⚠ git fetch {base} 失败（rc={fr.returncode}），"
+                    f"沿用本地引用：{tail_err}"
+                )
         sh(["git", "worktree", "prune"], cwd=REPO_ROOT)   # 清掉陈旧登记再建
         sh(["git", "worktree", "add", "-B", branch, str(wt), base],
            cwd=REPO_ROOT, check=True)
         note(f"#{n} worktree 建好：{wt}")
     else:
         note(f"#{n} 复用已有 worktree（断点续跑）")
+
+    base_r = sh(["git", "rev-parse", "HEAD"], cwd=wt)
+    base_sha = (base_r.stdout or "").strip() if base_r.returncode == 0 else ""
 
     comments = fetch_comments(n)
     if comments:
@@ -934,8 +967,8 @@ def main() -> int:
             return 9
 
         attempt += 1
-        diff = sh(["git", "status", "--porcelain"], cwd=wt).stdout.strip()
-        if not diff:
+        changed = _changed_files(wt, base_sha)
+        if not changed:
             note(f"#{n} 本次尝试零产出（rc={rc}，model={active_model}）")
             if attempt == args.max_attempts:
                 write_result(ok=False, stage="develop", rc=rc, transport_retries=transport_retries,
@@ -961,7 +994,7 @@ def main() -> int:
                      model_used=active_model, model_fallback_from=model_fallback_from,
                      worktree=str(wt), branch=branch, timed_out=timed_out,
                      acceptance_passed=acc_ok, has_partial_work=True,
-                     changed=diff.splitlines(), tail=out[-6000:],
+                     changed=changed, tail=out[-6000:],
                      acceptance_fail=fail if not acc_ok else "")
         if timed_out:
             note(f"#{n} **工人超时被杀**（rc=124，跑了 {args.timeout}s 上限）—— "
@@ -982,16 +1015,16 @@ def main() -> int:
     # changed=[] / branch=null，而 worktree 里躺着 243 行真产出 —— 看 result 的人
     # 会以为工人什么都没做出来，把可用的半成品当垃圾丢掉。
     # 「跑不完」与「没产出」是两件事，别在记账上把它们合并。
-    leftover = sh(["git", "status", "--porcelain"], cwd=wt).stdout.strip()
+    leftover = _changed_files(wt, base_sha)
     write_result(ok=False, stage="develop", error="尝试用尽", branch=branch,
                  worktree=str(wt), transport_retries=transport_retries,
-                 changed=leftover.splitlines() if leftover else [],
+                 changed=leftover,
                  has_partial_work=bool(leftover))
     if leftover:
-        note(f"#{n} 尝试用尽，但 worktree 里有 {len(leftover.splitlines())} 个改动文件 —— "
+        note(f"#{n} 尝试用尽，但 worktree 里有 {len(leftover)} 个改动文件 —— "
              f"是半成品不是零产出，先去 {wt} 看一眼再决定丢不丢")
     esc(6, f"尝试用尽（{args.max_attempts} 轮）—— worktree {wt}，改动文件 "
-           f"{len(leftover.splitlines()) if leftover else 0} 个"
+           f"{len(leftover)} 个"
            + ("（半成品，先看一眼再决定丢不丢）" if leftover else ""))
     return 6
 
