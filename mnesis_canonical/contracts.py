@@ -508,9 +508,12 @@ def _local_authority_error(authority: str) -> str | None:
         host, port_str = authority.split(":", 1)
 
     if port_str is not None:
-        if not port_str.isdigit():
+        if not (port_str.isascii() and port_str.isdigit()):
             return f"local_authority {authority!r} has non-numeric port {port_str!r}"
-        port = int(port_str)
+        try:
+            port = int(port_str)
+        except ValueError:
+            return f"local_authority {authority!r} has invalid port {port_str!r}"
         if not (1 <= port <= 65535):
             return f"local_authority {authority!r} port {port} is outside 1..65535"
 
@@ -564,6 +567,7 @@ def _is_bad_rpc_path(req_path: str) -> bool:
             or candidate.startswith("//")
             or "://" in candidate
             or "\\" in candidate
+            or bool(_CONTROL_CHAR_RE.search(candidate))
         ):
             return True
         path_part = candidate.split("#", 1)[0].split("?", 1)[0]
@@ -919,11 +923,29 @@ def _callback_url_error(url: str) -> str | None:
         return f"callback_url exceeds 512 characters ({len(url)})"
     if _CONTROL_CHAR_RE.search(url) or any(c.isspace() for c in url):
         return "callback_url must not contain whitespace or control characters"
-    parsed = urlparse(url)
-    if parsed.scheme.lower() not in ("http", "https"):
+    try:
+        parsed = urlparse(url)
+        scheme = parsed.scheme.lower()
+        netloc = parsed.netloc
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError as exc:
+        return f"callback_url {url!r} is malformed ({exc})"
+    if scheme not in ("http", "https"):
         return f"callback_url scheme {parsed.scheme!r} must be 'http' or 'https'"
-    if not parsed.netloc or not parsed.hostname:
+    if not netloc or not hostname:
         return f"callback_url {url!r} must include a valid host"
+    host_port = netloc.rsplit("@", 1)[-1]
+    has_colon_after_host = (
+        ":" in host_port.split("]", 1)[1]
+        if host_port.startswith("[") and "]" in host_port
+        else ":" in host_port
+    )
+    if port is not None:
+        if not (1 <= port <= 65535):
+            return f"callback_url {url!r} port {port} is outside 1..65535"
+    elif has_colon_after_host:
+        return f"callback_url {url!r} has an empty or invalid port"
     return None
 
 

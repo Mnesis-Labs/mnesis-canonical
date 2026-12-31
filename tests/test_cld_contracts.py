@@ -520,6 +520,11 @@ def test_c14_bool_disguised_as_int_rejected(field: str):
         "017700000001:80",
         "metadata:80",
         ".lan:80",
+        "127.0.0.1:²",
+        "127.0.0.1:¹",
+        "127.0.0.1:٢",
+        "127.0.0.1:0",
+        "127.0.0.1:" + ("9" * 5000),
     ],
 )
 def test_c14_manifest_sync_zero_ssrf_rejects_non_local_authority(bad_authority: str):
@@ -603,6 +608,13 @@ def test_c14_manifest_sync_accepts_site_local_authorities(good_authority: str):
         "/r1/./status",
         "/r1/.?foo=1",
         "/r1/%25" + ("25" * 9) + "2e%25" + ("25" * 9) + "2e/secret",
+        "/r1/status%0a",
+        "/r1/status%0d",
+        "/r1/%2e%2e%00/secret",
+        "/r1/status%00",
+        "/r1/status%1f",
+        "/r1/status%7f",
+        "/r1/status%250a",
     ],
 )
 def test_c14_rpc_req_rejects_ssrf_or_traversal_path(bad_path: str):
@@ -1109,6 +1121,14 @@ def test_c16_r1_rsi_case_bundle_v1_strict_fields_preserved():
         "http:///missing_host",
         "https://example.com/cb with space",
         "https://example.com/" + ("a" * 500),
+        "http://[::1/hook",
+        "http://[invalid]/hook",
+        "http://evil.com:99999/hook",
+        "http://evil.com:badport/hook",
+        "http://evil.com:0/hook",
+        "http://evil.com:/hook",
+        "http://[::1]:99999/hook",
+        "http://[::1]:/hook",
     ],
 )
 def test_c16_bad_callback_url_rejected(bad_url: str):
@@ -1120,6 +1140,25 @@ def test_c16_bad_callback_url_rejected(bad_url: str):
     }
     errors = validate_partner_task_webhook(submit)
     assert any("callback_url" in e for e in errors), errors
+
+    # Ensure untrusted partner_task_submit rejects bad callback_url cleanly without ValueError
+    partner_submit = {
+        "request_id": "r1",
+        "flow_id": "instrument_demo_01",
+        "callback_url": bad_url,
+    }
+    partner_errors = validate_partner_task_webhook(partner_submit)
+    assert any("callback_url" in e for e in partner_errors), partner_errors
+
+
+def test_c16_valid_ipv6_callback_url_accepted():
+    for good_url in ("http://[::1]:8080/hook", "https://[::1]/hook", "https://example.com:8443/hook"):
+        submit = {
+            "request_id": "r1",
+            "flow_id": "instrument_demo_01",
+            "callback_url": good_url,
+        }
+        assert validate_partner_task_webhook(submit) == []
 
 
 def test_c16_bad_idempotency_key_and_webhook_invariants():
