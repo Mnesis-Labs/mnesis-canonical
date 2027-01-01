@@ -1,0 +1,74 @@
+{
+  "id": "dobot_nova5",
+  "display_name": "Dobot NOVA5",
+  "arms": 1,
+  "dof_per_arm": 6,
+  "joint_names": [
+    "joint1",
+    "joint2",
+    "joint3",
+    "joint4",
+    "joint5",
+    "joint6"
+  ],
+  "joint_limits": {
+    "min": [
+      -6.28,
+      -3.14,
+      -2.79,
+      -6.28,
+      -6.28,
+      -6.28
+    ],
+    "max": [
+      6.28,
+      3.14,
+      2.79,
+      6.28,
+      6.28,
+      6.28
+    ]
+  },
+  "gripper_range": [
+    0.0,
+    1.0
+  ],
+  "base_frame": "base_link",
+  "assets": {
+    "urdf": "",
+    "mjcf": "",
+    "glb": "",
+    "skeleton": ""
+  },
+  "teleop": {
+    "default_pos_scale": 0.3,
+    "workspace_box": [
+      [
+        -0.85,
+        -0.85,
+        0.0
+      ],
+      [
+        0.85,
+        0.85,
+        1.1
+      ]
+    ]
+  },
+  "capture": {
+    "default_fps": 30,
+    "gripper_capture": {
+      "mode": "binary",
+      "normalized_range": [
+        0.0,
+        1.0
+      ]
+    },
+    "demonstration_modes": [
+      "teleop_only"
+    ],
+    "calibration": {
+      "hand_eye_required": true
+    }
+  }
+}

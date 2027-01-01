@@ -931,6 +931,8 @@ def _c15_semantic_errors(
         )
 
     crn_gate = obj.get("crn_gate")
+    if obj.get("mode") == "hardware" and not isinstance(crn_gate, dict):
+        errors.append("crn_gate: required object when mode is 'hardware'")
     if isinstance(crn_gate, dict):
         episodes = crn_gate.get("episodes")
         vetoes = crn_gate.get("vetoes")

@@ -29,7 +29,13 @@
 
 - Draft 2020-12 Schema：`contracts/c15-skill-plan-v1.schema.json`（包内同步镜像 `mnesis_canonical/contracts/c15-skill-plan-v1.schema.json`）；参考实现：`mnesis_canonical/contracts.py`（`validate_skill_plan`、`compute_canonical_payload_sha256`、`load_c15_schema`）。
 - Cloud Skill Hub 签发给 Daedalus / Eidolon 的 `Ed25519` 签名执行计划：强制携带 `crn_receipt_sha256`、`requires_human_approval`、`human_approved`、`authorizes_motion`、`steps[]`、`safety_bounds`（`cmd_timeout_ms <= 150`、`hold_on_end: true`、`right_wrist_pitch_min_rad >= -0.20`）。
-- 跨字段安全不变量：`mode == "hardware"` 强制 64 位小写 hex `crn_receipt_sha256` 且 `requires_human_approval: true`；待审批（`requires_human_approval: true` 且 `human_approved: false`）禁止 `authorizes_motion: true`；受控工位（`c2`/`station_c2`/`titrator`/`lc_msms`/`icp_ms`/`q_tof`）抓取前必须有前置 `equipment_interlock`；`hardware` 下 `crn_gate` 强制 `episodes >= 200`、`safe_pass == 1.0`、`vetoes == 0`、`gate_passed == true`；`loop` 迭代上限 `<= 20`。
+- **Ed25519 签名字节规范**：签名输入**必须**是对 `canonical_payload_sha256` 解码后的原始 32 字节摘要（`bytes.fromhex(canonical_payload_sha256)`，即 raw 32-byte digest），**严禁**对 64 字节 ASCII 十六进制字符串本身签名或验签。
+- 跨字段安全不变量：`mode == "hardware"` 强制 64 位小写 hex `crn_receipt_sha256`、`requires_human_approval: true` 以及必填 `crn_gate` 对象（`episodes >= 200`、`safe_pass == 1.0`、`vetoes == 0`、`gate_passed == true`）；待审批（`requires_human_approval: true` 且 `human_approved: false`）禁止 `authorizes_motion: true`；受控工位（`c2`/`station_c2`/`titrator`/`lc_msms`/`icp_ms`/`q_tof`）抓取前必须有前置 `equipment_interlock`；`loop` 迭代上限 `<= 20`。
+
+## C17 Mnesis Studio OPose 动作片段导出契约（消歧说明）
+
+- 本仓 **`C13`** 编号唯一归属 `objects.jsonl` 侧信道（`mnesis_canonical/objects_jsonl.schema.json`）；不得将 Studio 动作片段导出误标为 canonical `C13`。
+- Mnesis Studio（`mnesis-ambrosia` 与 `INESA-RobotIntelligence`）的 OPose 动作片段导出契约在本登记簿中独立编号为 **`C17`**；为保持向后兼容，v1 载荷线协议 `schema` 字段在原生与 fallback 导出器中统一保留 `"mnesis.c13.episode.v1"` 且字段集合完全一致。
 
 ## C16 北向合作伙伴任务与 `X-Mnesis-Signature` 异步回调（`CLD-CAN-2`）
 
@@ -52,6 +58,7 @@
 | C14 | **云边 WSS mTLS 隧道信令包络**（`hello`/`manifest_sync`/`rpc_req`/`rpc_resp`/`telemetry_batch`/`estop_broadcast`/`canary_rollback`；强制 `tenant_id`/`site_id`/`seq`/`ts_ns`；零 SSRF `SiteDeviceManifest`；G7 `<30s` 回滚） | v1.0 | canonical（`contracts/c14-edge-tunnel-envelope.schema.json` + `mnesis_canonical/contracts.py`） | Ambrosia（`cloud_relay` / `transport_router`）·Daedalus（`mnesis-edge-agent`） | canonical `tests/test_cld_contracts.py` · Ambrosia / Daedalus `CLD-AMB-2` / `CLD-DAE-3` |
 | C15 | **签名技能计划 `skill_plan_v1`**（Cloud Skill Hub `Ed25519` 签名、`crn_receipt_sha256`、`requires_human_approval`、受控工位前置互锁、`cmd_timeout_ms<=150`） | v1.0 | canonical（`contracts/c15-skill-plan-v1.schema.json` + `mnesis_canonical/contracts.py`） | Ambrosia（`skill_hub` / `ai_gateway`）·Daedalus（Skill Executor）·Eidolon（`robotics_skill_registry`） | canonical `tests/test_cld_contracts.py` · Ambrosia / Daedalus / Eidolon `CLD-AMB-4` / `CLD-EID-3` |
 | C16 | **北向合作伙伴任务与 `X-Mnesis-Signature` Webhook**（`POST /api/v1/tasks`、`c2_placed_rod_ready`/`task_completed`/`recovery_required`、向后兼容 `r1_rsi_case_bundle_v1` 与 INESA v2） | v1.0 | canonical（`contracts/c16-partner-task-webhook-v1.schema.json` + `mnesis_canonical/contracts.py`） | Ambrosia（`partner_api`）·INESA（R1 Gateway / iPad v2 / RSI Bundle） | canonical `tests/test_cld_contracts.py` · Ambrosia / INESA `CLD-AMB-3` / `CLD-INE-3` |
+| C17 | **Mnesis Studio OPose 动作片段导出**（与 `C13` `objects.jsonl` 消歧；v1 线协议保留 `"schema": "mnesis.c13.episode.v1"`，原生与 fallback 字段集对齐） | v1.0 | Ambrosia / INESA（`mnesis_studio`） | Mnesis Studio · 训练管线 | `test_s5_opose_c13_native_vs_fallback_schema_drift` |
 
 ## 消费方怎么装 / 升 `mnesis-canonical`（装法唯一真值）
 

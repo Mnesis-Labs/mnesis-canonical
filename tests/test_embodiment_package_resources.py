@@ -45,8 +45,8 @@ def installed_checker(tmp_path, monkeypatch):
 def test_installed_discovery_reads_real_package_resources(installed_checker):
     paths = installed_checker._discover_embodiments()
     assert [p.name for p in paths] == sorted([
-        "airbot_play.json", "alohamini.json", "dual_airbot_play.json", "ego_human.json",
-        "ego_human_5cam_v1.json", "so_arm101.json",
+        "airbot_play.json", "alohamini.json", "dobot_nova5.json", "dual_airbot_play.json",
+        "ego_human.json", "ego_human_5cam_v1.json", "so_arm101.json", "unitree_r1_a7_d.json",
     ])
     assert all(p.is_file() for p in paths)
     assert "embodiment.schema.json" not in [p.name for p in paths]
@@ -156,7 +156,7 @@ def test_installed_cli_list_and_validate(installed_checker, capsys):
     assert listed.err == ""
     assert installed_checker.main([]) == 0
     validated = capsys.readouterr()
-    assert "All 6 embodiment(s) pass validation." in validated.out
+    assert "All 8 embodiment(s) pass validation." in validated.out
     assert validated.err == ""
 
 
@@ -177,7 +177,7 @@ def test_installed_invalid_resources_still_fail(installed_checker, capsys, bad_k
     assert installed_checker.main([]) == 1
     result = capsys.readouterr()
     assert "so_arm101.json" in result.out + result.err
-    assert "All 6" not in result.out
+    assert "All 8" not in result.out
     if bad_kind == "json":
         assert "LOAD ERROR" in result.err
     elif bad_kind == "id":
@@ -210,7 +210,7 @@ def test_full_zip_cli_reads_bundled_entries(zip_checker, capsys):
     assert zip_checker.main(["--list"]) == 0
     assert "so_arm101" in capsys.readouterr().out
     assert zip_checker.main([]) == 0
-    assert "All 6 embodiment(s) pass validation." in capsys.readouterr().out
+    assert "All 8 embodiment(s) pass validation." in capsys.readouterr().out
 
 
 @pytest.fixture(params=["source", "installed", "zip"])
