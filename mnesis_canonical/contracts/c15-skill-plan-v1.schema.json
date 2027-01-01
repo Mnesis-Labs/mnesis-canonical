@@ -107,7 +107,7 @@
       "$ref": "#/$defs/safety_bounds"
     },
     "crn_gate": {
-      "description": "Optional summary of the paired Common Random Numbers (CRN) MuJoCo gauntlet verification gate.",
+      "description": "Summary of the paired Common Random Numbers (CRN) MuJoCo gauntlet verification gate. Mandatory in hardware mode.",
       "$ref": "#/$defs/crn_gate"
     },
     "flow_validation": {
@@ -238,12 +238,14 @@
     {
       "if": {
         "properties": { "mode": { "const": "hardware" } },
-        "required": ["mode", "crn_gate"]
+        "required": ["mode"]
       },
       "then": {
+        "required": ["crn_gate"],
         "properties": {
           "crn_gate": {
             "type": "object",
+            "required": ["episodes", "safe_pass", "vetoes", "gate_passed"],
             "properties": {
               "episodes": { "minimum": 200 },
               "safe_pass": { "const": 1.0 },
@@ -290,7 +292,7 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "sig": {
-          "description": "Base64, base64url, or hex encoded Ed25519 signature bytes.",
+          "description": "Base64, base64url, or hex encoded 64-byte Ed25519 signature over the raw 32-byte digest bytes.fromhex(canonical_payload_sha256) (never over the 64-byte ASCII hex string).",
           "type": "string",
           "minLength": 64,
           "pattern": "^[A-Za-z0-9+/=_-]+$"

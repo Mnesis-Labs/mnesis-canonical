@@ -868,9 +868,11 @@ def test_c15_hardware_mode_gates_enforced():
     plan = _make_valid_c15_plan(mode="hardware")
     plan["crn_receipt_sha256"] = None
     plan["requires_human_approval"] = False
+    plan.pop("crn_gate", None)
     errors = validate_skill_plan(plan)
     assert any("crn_receipt_sha256" in e for e in errors), errors
     assert any("requires_human_approval" in e for e in errors), errors
+    assert any("crn_gate" in e for e in errors), errors
 
 
 def test_c15_unapproved_plan_cannot_authorize_motion():
